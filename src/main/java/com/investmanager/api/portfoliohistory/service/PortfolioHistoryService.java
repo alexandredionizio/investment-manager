@@ -29,6 +29,7 @@ public class PortfolioHistoryService {
     private final PortfolioRepository portfolioRepository;
     private final TransactionRepository transactionRepository;
     private final HistoricalQuoteService historicalQuoteService;
+    private final HistoricalAssetQuoteService historicalAssetQuoteService;
     private final PortfolioHistoryGranularityResolver granularityResolver;
     private final PortfolioHistoryDateRangeResolver dateRangeResolver;
     private final PortfolioHistoryDateGenerator dateGenerator;
@@ -44,10 +45,26 @@ public class PortfolioHistoryService {
             PortfolioHistoryDateGenerator dateGenerator,
             HistoricalPositionCalculator positionCalculator,
             HistoricalQuoteResolver quoteResolver) {
+        this(portfolioRepository, transactionRepository, historicalQuoteService,
+                granularityResolver, dateRangeResolver, dateGenerator, positionCalculator, quoteResolver, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PortfolioHistoryService(
+            PortfolioRepository portfolioRepository,
+            TransactionRepository transactionRepository,
+            HistoricalQuoteService historicalQuoteService,
+            PortfolioHistoryGranularityResolver granularityResolver,
+            PortfolioHistoryDateRangeResolver dateRangeResolver,
+            PortfolioHistoryDateGenerator dateGenerator,
+            HistoricalPositionCalculator positionCalculator,
+            HistoricalQuoteResolver quoteResolver,
+            HistoricalAssetQuoteService historicalAssetQuoteService) {
 
         this.portfolioRepository = portfolioRepository;
         this.transactionRepository = transactionRepository;
         this.historicalQuoteService = historicalQuoteService;
+        this.historicalAssetQuoteService = historicalAssetQuoteService;
         this.granularityResolver = granularityResolver;
         this.dateRangeResolver = dateRangeResolver;
         this.dateGenerator = dateGenerator;
@@ -101,10 +118,17 @@ public class PortfolioHistoryService {
             );
         }
 
+        // Do not request market quotes or emit synthetic zero points for years
+        // before the first transaction. The requested range remains in the DTO.
+        LocalDate effectiveStartDate = firstTransactionDate.isAfter(dateRange.startDate())
+                ? firstTransactionDate : dateRange.startDate();
+        PortfolioHistoryDateRange effectiveRange = new PortfolioHistoryDateRange(
+                effectiveStartDate, dateRange.endDate());
+
         List<LocalDate> historyDates =
                 dateGenerator.generate(
-                        dateRange.startDate(),
-                        dateRange.endDate(),
+                        effectiveRange.startDate(),
+                        effectiveRange.endDate(),
                         granularity
                 );
 
@@ -118,13 +142,16 @@ public class PortfolioHistoryService {
 
         Map<Asset, List<HistoricalQuote>> quotesByAsset =
                 loadHistoricalQuotes(
+                        portfolioId,
                         transactionsByAsset,
-                        dateRange,
+                        effectiveRange,
                         granularity
                 );
 
+        LocalDate confirmedEnd = HistoricalAvailability.completeThrough(
+                effectiveRange.endDate(), quotesByAsset);
         List<PortfolioHistoryPoint> points =
-                historyDates.stream()
+                historyDates.stream().filter(date -> !date.isAfter(confirmedEnd))
                         .map(date ->
                                 calculateHistoryPoint(
                                         date,
@@ -138,13 +165,14 @@ public class PortfolioHistoryService {
                 portfolioId,
                 period,
                 dateRange.startDate(),
-                dateRange.endDate(),
+                confirmedEnd,
                 granularity,
                 points
         );
     }
 
     private Map<Asset, List<HistoricalQuote>> loadHistoricalQuotes(
+            Long portfolioId,
             Map<Asset, List<Transaction>> transactionsByAsset,
             PortfolioHistoryDateRange dateRange,
             PortfolioHistoryGranularity granularity) {
@@ -164,13 +192,12 @@ public class PortfolioHistoryService {
                         Collectors.toMap(
                                 asset -> asset,
                                 asset ->
-                                        historicalQuoteService
-                                                .getHistoricalQuotes(
-                                                        asset.getTicker(),
-                                                        quoteStartDate,
-                                                        dateRange.endDate(),
-                                                        granularity
-                                                )
+                                        historicalAssetQuoteService == null
+                                                ? historicalQuoteService.getHistoricalQuotes(
+                                                        asset.getTicker(), quoteStartDate, dateRange.endDate(), granularity)
+                                                : historicalAssetQuoteService.quotes(
+                                                        portfolioId, asset, transactionsByAsset.get(asset),
+                                                        quoteStartDate, dateRange.endDate(), granularity)
                         )
                 );
     }

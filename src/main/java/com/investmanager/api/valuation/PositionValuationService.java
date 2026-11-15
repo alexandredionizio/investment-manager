@@ -93,13 +93,17 @@ public class PositionValuationService {
         BigDecimal originalQuantity=buys.stream().map(Transaction::getQuantity).reduce(BigDecimal.ZERO,BigDecimal::add);
         BigDecimal originalPrincipal=buys.stream().map(t->t.getQuantity().multiply(t.getUnitPrice())).reduce(BigDecimal.ZERO,BigDecimal::add);
         BigDecimal principal=originalPrincipal.multiply(p.quantity()).divide(originalQuantity,DecimalFactors.MC);
-        BigDecimal gross=principal.multiply(fixed.factor(terms,today),DecimalFactors.MC);
+        LocalDate requestedDate=today.isAfter(terms.maturityDate())?terms.maturityDate():today;
+        var confirmed=fixed.latestConfirmedFactor(terms,requestedDate);
+        BigDecimal gross=principal.multiply(confirmed.factor(),DecimalFactors.MC);
         BigDecimal unit=gross.divide(p.quantity(),12,RoundingMode.HALF_UP);
-        LocalDate reference=today.isAfter(terms.maturityDate())?terms.maturityDate():today;
+        LocalDate reference=confirmed.date();
         String note="Remuneração contratual estimada, sem preço de resgate nem taxas/custódia. Líquido simulado apenas para pessoa física residente confirmada.";
+        if (reference.isBefore(requestedDate))
+            note+=" CDI pendente: valor calculado somente até "+reference+"; não representa a avaliação de hoje.";
         if(!today.isBefore(terms.maturityDate()))note+=" Vencido: valor limitado ao vencimento; pagamento pendente de conciliação.";
         return PositionValuationResponse.valued(p,AssetType.FIXED_INCOME,unit,gross,"CONTRACTUAL",
                 reference.atStartOfDay(clock.getZone()).toInstant(),terms.rateType()==ValuationTerms.RateType.PRE_FIXED?"Contrato":"Contrato / BCB SGS",
-                note,fixed.netValue(terms,gross,principal,today));
+                note,fixed.netValue(terms,gross,principal,reference));
     }
 }

@@ -9,6 +9,9 @@ import com.investmanager.api.portfoliohistory.returnrate.PortfolioReturnResponse
 import com.investmanager.api.portfoliohistory.returnrate.PortfolioReturnSeriesPoint;
 import com.investmanager.api.portfoliohistory.returnrate.PortfolioReturnService;
 import org.springframework.stereotype.Service;
+import com.investmanager.api.shared.integration.ExternalIntegrationException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 
 import java.math.BigDecimal;
@@ -25,6 +28,7 @@ import java.util.Map;
 public class BenchmarkComparisonService {
 
     private static final int BENCHMARK_LOOKBACK_DAYS = 7;
+    private static final Logger log = LoggerFactory.getLogger(BenchmarkComparisonService.class);
 
     private final PortfolioReturnService portfolioReturnService;
     private final CdiBenchmarkService cdiBenchmarkService;
@@ -85,17 +89,10 @@ public class BenchmarkComparisonService {
         LocalDate effectiveEndDate =
                 portfolioReturns.endDate();
 
-        List<BenchmarkQuote> cdiQuotes =
-                cdiBenchmarkService.load(
-                        effectiveStartDate,
-                        effectiveEndDate
-                );
-
-        List<BenchmarkQuote> ibovQuotes =
-                ibovBenchmarkService.load(
-                        effectiveStartDate,
-                        effectiveEndDate
-                );
+        // A benchmark provider failure must not discard confirmed portfolio returns.
+        // Missing benchmark series remain null; they must never become zero returns.
+        List<BenchmarkQuote> cdiQuotes = loadCdi(effectiveStartDate, effectiveEndDate);
+        List<BenchmarkQuote> ibovQuotes = loadIbov(effectiveStartDate, effectiveEndDate);
 
         boolean cdiHasStartDate =
                 hasQuoteOnDate(
@@ -111,24 +108,24 @@ public class BenchmarkComparisonService {
 
         if (!cdiHasStartDate) {
 
-            cdiQuotes =
-                    cdiBenchmarkService.load(
-                            effectiveStartDate.minusDays(
-                                    BENCHMARK_LOOKBACK_DAYS
-                            ),
-                            effectiveEndDate
-                    );
+            if (!cdiQuotes.isEmpty()) {
+                cdiQuotes = loadCdi(effectiveStartDate.minusDays(BENCHMARK_LOOKBACK_DAYS), effectiveEndDate);
+            }
         }
 
         if (!ibovHasStartDate) {
-
-            ibovQuotes =
-                    ibovBenchmarkService.load(
-                            effectiveStartDate.minusDays(
-                                    BENCHMARK_LOOKBACK_DAYS
-                            ),
-                            effectiveEndDate
-                    );
+            // A long-range comparison may start at the provider's three-month
+            // boundary on a weekend. Extending it seven days can turn an
+            // otherwise valid request into HTTP 400 (INVALID_RANGE). Never
+            // invent a benchmark baseline from a later closing price.
+            if (effectiveStartDate.minusDays(BENCHMARK_LOOKBACK_DAYS)
+                    .isBefore(LocalDate.now(clock).minusMonths(3))) {
+                ibovQuotes = List.of(); // benchmark unavailable, portfolio/CDI remain visible
+            } else {
+                if (!ibovQuotes.isEmpty()) {
+                    ibovQuotes = loadIbov(effectiveStartDate.minusDays(BENCHMARK_LOOKBACK_DAYS), effectiveEndDate);
+                }
+            }
         }
 
         List<CdiReturnCalculator.ReturnPoint> cdiReturns =
@@ -221,6 +218,26 @@ public class BenchmarkComparisonService {
         }
 
         return result;
+    }
+
+    private List<BenchmarkQuote> loadCdi(LocalDate from, LocalDate to) {
+        try {
+            return cdiBenchmarkService.load(from, to);
+        } catch (ExternalIntegrationException failure) {
+            log.warn("benchmarkUnavailable type=CDI from={} to={} status={} category={}",
+                    from, to, failure.status(), failure.category());
+            return List.of();
+        }
+    }
+
+    private List<BenchmarkQuote> loadIbov(LocalDate from, LocalDate to) {
+        try {
+            return ibovBenchmarkService.load(from, to);
+        } catch (ExternalIntegrationException failure) {
+            log.warn("benchmarkUnavailable type=IBOV from={} to={} status={} category={}",
+                    from, to, failure.status(), failure.category());
+            return List.of();
+        }
     }
 
     private boolean publicationPending(LocalDate date, List<BenchmarkQuote> quotes) {

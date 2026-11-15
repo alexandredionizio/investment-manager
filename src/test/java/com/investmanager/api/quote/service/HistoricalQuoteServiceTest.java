@@ -235,6 +235,15 @@ class HistoricalQuoteServiceTest {
         );
     }
 
+    @Test
+    void refusesUncachedRequestsBeyondThreeMonthFreeLimitWithoutCallingProvider() {
+        LocalDate oldStart = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo")).minusMonths(5);
+        LocalDate today = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo"));
+        assertThrows(com.investmanager.api.valuation.ValuationUnavailableException.class,
+                () -> historicalQuoteService.getHistoricalQuotes("HGLG11", oldStart, today, PortfolioHistoryGranularity.DAILY));
+        org.mockito.Mockito.verifyNoInteractions(brapiClient);
+    }
+
     private BrapiHistoricalPrice createHistoricalPrice() {
 
         return new BrapiHistoricalPrice(

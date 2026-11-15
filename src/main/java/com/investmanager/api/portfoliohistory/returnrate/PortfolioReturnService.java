@@ -11,6 +11,8 @@ import com.investmanager.api.portfoliohistory.model.PortfolioHistoryGranularity;
 import com.investmanager.api.portfoliohistory.model.PortfolioHistoryPeriod;
 import com.investmanager.api.portfoliohistory.service.HistoricalPositionCalculator;
 import com.investmanager.api.portfoliohistory.service.HistoricalQuoteResolver;
+import com.investmanager.api.portfoliohistory.service.HistoricalAssetQuoteService;
+import com.investmanager.api.portfoliohistory.service.HistoricalAvailability;
 import com.investmanager.api.portfoliohistory.service.PortfolioHistoryDateGenerator;
 import com.investmanager.api.portfoliohistory.service.PortfolioHistoryDateRangeResolver;
 import com.investmanager.api.quote.model.HistoricalQuote;
@@ -37,6 +39,7 @@ public class PortfolioReturnService {
     private final IncomeRepository incomeRepository;
     private final IncomePaymentPolicy incomePaymentPolicy;
     private final HistoricalQuoteService historicalQuoteService;
+    private final HistoricalAssetQuoteService historicalAssetQuoteService;
     private final PortfolioHistoryDateGenerator dateGenerator;
     private final PortfolioHistoryDateRangeResolver dateRangeResolver;
     private final HistoricalPositionCalculator positionCalculator;
@@ -58,12 +61,31 @@ public class PortfolioReturnService {
             HistoricalQuoteResolver quoteResolver,
             PortfolioHistoricalValueCalculator historicalValueCalculator,
             IncomePaymentPolicy incomePaymentPolicy) {
+        this(portfolioRepository, transactionRepository, incomeRepository, historicalQuoteService,
+                dateGenerator, dateRangeResolver, positionCalculator, quoteResolver,
+                historicalValueCalculator, incomePaymentPolicy, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public PortfolioReturnService(
+            PortfolioRepository portfolioRepository,
+            TransactionRepository transactionRepository,
+            IncomeRepository incomeRepository,
+            HistoricalQuoteService historicalQuoteService,
+            PortfolioHistoryDateGenerator dateGenerator,
+            PortfolioHistoryDateRangeResolver dateRangeResolver,
+            HistoricalPositionCalculator positionCalculator,
+            HistoricalQuoteResolver quoteResolver,
+            PortfolioHistoricalValueCalculator historicalValueCalculator,
+            IncomePaymentPolicy incomePaymentPolicy,
+            HistoricalAssetQuoteService historicalAssetQuoteService) {
 
         this.portfolioRepository = portfolioRepository;
         this.transactionRepository = transactionRepository;
         this.incomeRepository = incomeRepository;
         this.incomePaymentPolicy = incomePaymentPolicy;
         this.historicalQuoteService = historicalQuoteService;
+        this.historicalAssetQuoteService = historicalAssetQuoteService;
         this.dateGenerator = dateGenerator;
         this.dateRangeResolver = dateRangeResolver;
         this.positionCalculator = positionCalculator;
@@ -159,6 +181,7 @@ public class PortfolioReturnService {
 
         Map<Asset, List<HistoricalQuote>> quotesByAsset =
                 loadHistoricalQuotes(
+                        portfolioId,
                         transactionsByAsset,
                         effectiveDateRange
                 );
@@ -184,8 +207,11 @@ public class PortfolioReturnService {
                 new ArrayList<>();
 
         boolean hasReturnBasis = false;
+        LocalDate confirmedEnd = HistoricalAvailability.completeThrough(
+                effectiveDateRange.endDate(), quotesByAsset);
 
         for (LocalDate date : returnDates) {
+            if (date.isAfter(confirmedEnd)) break;
 
             LocalDate previousDate =
                     date.minusDays(1);
@@ -275,13 +301,14 @@ public class PortfolioReturnService {
         return new PortfolioReturnResponse(
                 portfolioId,
                 effectiveDateRange.startDate(),
-                effectiveDateRange.endDate(),
+                confirmedEnd,
                 hasReturnBasis ? totalReturn : null,
                 hasReturnBasis ? points : List.of()
         );
     }
 
     private Map<Asset, List<HistoricalQuote>> loadHistoricalQuotes(
+            Long portfolioId,
             Map<Asset, List<Transaction>> transactionsByAsset,
             PortfolioHistoryDateRange dateRange) {
 
@@ -300,13 +327,13 @@ public class PortfolioReturnService {
                         Collectors.toMap(
                                 asset -> asset,
                                 asset ->
-                                        historicalQuoteService
-                                                .getHistoricalQuotes(
-                                                        asset.getTicker(),
-                                                        quoteStartDate,
-                                                        dateRange.endDate(),
-                                                        PortfolioHistoryGranularity.DAILY
-                                                )
+                                        historicalAssetQuoteService == null
+                                                ? historicalQuoteService.getHistoricalQuotes(
+                                                        asset.getTicker(), quoteStartDate, dateRange.endDate(),
+                                                        PortfolioHistoryGranularity.DAILY)
+                                                : historicalAssetQuoteService.quotes(
+                                                        portfolioId, asset, transactionsByAsset.get(asset),
+                                                        quoteStartDate, dateRange.endDate(), PortfolioHistoryGranularity.DAILY)
                         )
                 );
     }

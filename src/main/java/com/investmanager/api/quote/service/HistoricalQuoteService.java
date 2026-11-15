@@ -14,6 +14,7 @@ import com.investmanager.api.shared.integration.MarketDataCache;
 import com.investmanager.api.shared.integration.IntegrationProperties;
 import com.investmanager.api.shared.integration.IntegrationBudgetFilter;
 import com.investmanager.api.shared.integration.ExternalIntegrationException;
+import com.investmanager.api.valuation.ValuationUnavailableException;
 import tools.jackson.databind.json.JsonMapper;
 import java.time.Duration;
 import java.util.Arrays;
@@ -103,7 +104,15 @@ public class HistoricalQuoteService {
 
         final String supported = symbol;
         return cached("history:v1:" + symbol + ":dates:" + startDate + ":" + endDate,
-                () -> mapHistoricalQuotes(supported, brapiClient.getHistoricalQuotes(supported, startDate, endDate, DAILY_INTERVAL)));
+                () -> {
+                    // Brapi free history cannot reconstruct periods exceeding its three-month window.
+                    // Preserve previously cached real history, but never query an unsupported range
+                    // or silently label a shorter series as a complete 6M/1Y history.
+                    if (startDate.isBefore(LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo")).minusMonths(3)))
+                        throw new ValuationUnavailableException(
+                                "Histórico de " + supported + " anterior aos últimos três meses não disponível na fonte gratuita; não foi possível calcular o período completo");
+                    return mapHistoricalQuotes(supported, brapiClient.getHistoricalQuotes(supported, startDate, endDate, DAILY_INTERVAL));
+                });
 
     }
 

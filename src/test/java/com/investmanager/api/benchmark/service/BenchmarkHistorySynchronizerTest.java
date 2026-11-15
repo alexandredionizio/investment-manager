@@ -47,6 +47,16 @@ class BenchmarkHistorySynchronizerTest {
         verify(f.cache).put(anyString(),anyString(),eq(Duration.ofHours(24)));
     }
 
+    @Test void providerRecoveryNeverQueriesDaysOutsideRequestedWindow() {
+        LocalDate start=d("2026-08-15"), end=d("2026-09-18");
+        var expected=List.of(q(BenchmarkType.IBOV,"2026-08-17","140000"));
+        assertThat(f.synchronizer.load(BenchmarkType.IBOV,start,end,(from,to)->{
+            assertThat(from).isEqualTo(start);
+            assertThat(to).isEqualTo(end);
+            return expected;
+        })).hasSize(1);
+    }
+
     @Test void calendarsAreIndependent() {
         load(BenchmarkType.CDI,"2026-09-07","2026-09-07",List.of());
         var result=load(BenchmarkType.IBOV,"2026-09-07","2026-09-07",List.of(q(BenchmarkType.IBOV,"2026-09-07","100")));

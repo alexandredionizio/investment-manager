@@ -648,4 +648,61 @@ class PortfolioHistoryServiceTest {
                 historicalQuoteService
         );
     }
+    @Test
+    void shouldNotFetchYearsOfQuotesBeforeFirstTransaction() {
+        Portfolio portfolio = new Portfolio();
+        Asset asset = new Asset();
+        asset.setTicker("ITUB4");
+        LocalDate firstPurchase = LocalDate.of(2026, 11, 2);
+        LocalDate today = LocalDate.of(2026, 11, 15);
+        Transaction purchase = new Transaction(portfolio, asset, TransactionType.BUY,
+                new BigDecimal("10"), new BigDecimal("30.00"), firstPurchase);
+        when(portfolioRepository.findByIdAndUserId(PORTFOLIO_ID, USER_ID))
+                .thenReturn(Optional.of(portfolio));
+        when(transactionRepository.findByPortfolioIdOrderByTransactionDateAscIdAsc(PORTFOLIO_ID))
+                .thenReturn(List.of(purchase));
+        when(historicalQuoteService.getHistoricalQuotes("ITUB4",
+                LocalDate.of(2026, 10, 26), today, PortfolioHistoryGranularity.MONTHLY))
+                .thenReturn(List.of(new HistoricalQuote(firstPurchase, new BigDecimal("31.00"))));
+
+        PortfolioHistoryResponse response = portfolioHistoryService.getHistory(
+                PORTFOLIO_ID, USER_ID, PortfolioHistoryPeriod.FIVE_YEARS,
+                null, null, today);
+
+        // Requested period remains five years, while data starts at actual activity.
+        assertEquals(LocalDate.of(2021, 11, 15), response.startDate());
+        assertEquals(firstPurchase, response.points().getFirst().date());
+        assertEquals(today, response.points().getLast().date());
+        verify(historicalQuoteService).getHistoricalQuotes("ITUB4",
+                LocalDate.of(2026, 10, 26), today, PortfolioHistoryGranularity.MONTHLY);
+    }
+
+    @Test
+    void shouldUseSameObservedHistoryForShortAndLongSelectionsOfNewPortfolio() {
+        Portfolio portfolio = new Portfolio();
+        Asset asset = new Asset();
+        asset.setTicker("ITUB4");
+        LocalDate purchaseDate = LocalDate.of(2026, 11, 2);
+        LocalDate today = LocalDate.of(2026, 11, 15);
+        Transaction purchase = new Transaction(portfolio, asset, TransactionType.BUY,
+                BigDecimal.ONE, new BigDecimal("20"), purchaseDate);
+        when(portfolioRepository.findByIdAndUserId(PORTFOLIO_ID, USER_ID))
+                .thenReturn(Optional.of(portfolio));
+        when(transactionRepository.findByPortfolioIdOrderByTransactionDateAscIdAsc(PORTFOLIO_ID))
+                .thenReturn(List.of(purchase));
+        when(historicalQuoteService.getHistoricalQuotes("ITUB4", purchaseDate.minusDays(7),
+                today, PortfolioHistoryGranularity.DAILY))
+                .thenReturn(List.of(new HistoricalQuote(purchaseDate, new BigDecimal("20"))));
+
+        PortfolioHistoryResponse month = portfolioHistoryService.getHistory(PORTFOLIO_ID, USER_ID,
+                PortfolioHistoryPeriod.ONE_MONTH, null, null, today);
+        PortfolioHistoryResponse sixMonths = portfolioHistoryService.getHistory(PORTFOLIO_ID, USER_ID,
+                PortfolioHistoryPeriod.SIX_MONTHS, null, null, today);
+        assertEquals(LocalDate.of(2026, 10, 15), month.startDate());
+        assertEquals(LocalDate.of(2026, 5, 15), sixMonths.startDate());
+        assertEquals(purchaseDate, month.points().getFirst().date());
+        assertEquals(purchaseDate, sixMonths.points().getFirst().date());
+        assertEquals(month.points(), sixMonths.points());
+    }
+
 }

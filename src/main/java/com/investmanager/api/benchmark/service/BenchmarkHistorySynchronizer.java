@@ -54,11 +54,14 @@ public class BenchmarkHistorySynchronizer {
         var quarters = BenchmarkHistoryGapDetector.candidateQuarters(start, effectiveEnd, stored.keySet());
         int fetches = 0;
         for (LocalDate from : quarters) {
+            // Calendar quarters are only recovery buckets. Never extend a provider
+            // request beyond the actual window selected by the user.
+            LocalDate windowStart = from.isBefore(start) ? start : from;
             LocalDate to = from.plusMonths(3).minusDays(1);
-            if (to.isAfter(today)) to = today;
-            var existing = index(type, repository.findByBenchmarkAndDateBetweenOrderByDateAsc(type, from, to));
-            String key = "benchmark:history:v1:" + type + ":" + from + ":" + to;
-            var published = readCache(type, cache.get(key), from, to);
+            if (to.isAfter(effectiveEnd)) to = effectiveEnd;
+            var existing = index(type, repository.findByBenchmarkAndDateBetweenOrderByDateAsc(type, windowStart, to));
+            String key = "benchmark:history:v1:" + type + ":" + windowStart + ":" + to;
+            var published = readCache(type, cache.get(key), windowStart, to);
             // Cached absence must not contradict newer persisted publications.
             if (published != null && !published.keySet().containsAll(existing.keySet())) published = null;
             boolean fetched = published == null;
@@ -66,8 +69,8 @@ public class BenchmarkHistorySynchronizer {
                 if (fetches++ == MAX_FETCHES)
                     throw new BenchmarkHistoryIncompleteException("Sincronização histórica de " + type
                             + " ainda não concluída. Limite de consultas atingido; tente novamente para continuar.");
-                published = index(type, source.apply(from, to));
-                if (published.keySet().stream().anyMatch(d -> d.isBefore(from) || d.isAfter(LocalDate.now(clock))))
+                published = index(type, source.apply(windowStart, to));
+                if (published.keySet().stream().anyMatch(d -> d.isBefore(windowStart) || d.isAfter(LocalDate.now(clock))))
                     throw invalid("invalid_benchmark_date");
                 LocalDate windowEnd = to;
                 if (published.keySet().stream().anyMatch(d -> d.isAfter(windowEnd)))
@@ -78,7 +81,7 @@ public class BenchmarkHistorySynchronizer {
             // Validate the entire response before opening the short write transaction.
             var additions = published.values().stream().filter(q -> !existing.containsKey(q.getDate())).toList();
             if (!additions.isEmpty()) writer.insertMissing(additions);
-            var persisted = index(type, repository.findByBenchmarkAndDateBetweenOrderByDateAsc(type, from, to));
+            var persisted = index(type, repository.findByBenchmarkAndDateBetweenOrderByDateAsc(type, windowStart, to));
             var missing = published.keySet().stream().filter(d -> !persisted.containsKey(d)).toList();
             if (!missing.isEmpty()) throw new BenchmarkHistoryIncompleteException(type, missing);
             // Never mark failed writes or truncated responses as verified absence.

@@ -79,6 +79,27 @@ class PositionValuationServiceTest {
         assertThat(result.valuationStatus()).isEqualTo("ESTIMATED");
         verify(transactions,never()).save(any());
     }
+    @Test void cdiPendingRetainsConfirmedReferenceInsteadOfReportingCurrentPrice() {
+        var rateService = mock(IndexRateService.class);
+        var serviceWithRates = new PositionValuationService(positions,assets,stocks,crypto,treasury,contracts,
+                new FixedIncomeCalculator(rateService,new FinancialCalendar()), transactions,incomes,
+                Clock.fixed(Instant.parse("2026-11-15T12:00:00Z"),ZoneId.of("America/Sao_Paulo")));
+        var a = asset(AssetType.FIXED_INCOME,"LCI",1);
+        var start = LocalDate.of(2026,11,12);
+        when(positions.calculatePositions(1L,7L)).thenReturn(List.of(position(1,"LCI","1","5000")));
+        when(contracts.find(1L,1L)).thenReturn(new ValuationTerms(Instrument.LCI,RateType.CDI_PERCENT,
+                null,new BigDecimal("100"),DayCount.BUSINESS_252,start,start.plusYears(2),null,null,true,true));
+        when(transactions.findByPortfolioIdAndAssetIdOrderByTransactionDateAscIdAsc(1L,1L)).thenReturn(List.of(
+                new Transaction(null,a,TransactionType.BUY,BigDecimal.ONE,new BigDecimal("5000"),start)));
+        when(rateService.rates(12,start,LocalDate.of(2026,11,14)))
+                .thenReturn(Map.of(start,new BigDecimal("0.05")));
+        var result = serviceWithRates.evaluate(1L,7L).getFirst();
+        assertThat(result.valuationStatus()).isEqualTo("ESTIMATED");
+        assertThat(result.referenceTime()).isEqualTo(LocalDate.of(2026,11,13)
+                .atStartOfDay(ZoneId.of("America/Sao_Paulo")).toInstant());
+        assertThat(result.reason()).contains("CDI pendente").contains("2026-11-13");
+    }
+
     @Test void paidIncomePreventsDoubleCountingBulletInterest() {
         setupFixed();when(incomes.findByPortfolioIdAndAssetIdAndBaseDateGreaterThanEqualOrderByBaseDateAscIdAsc(anyLong(),anyLong(),any()))
                 .thenReturn(List.of(new Income()));

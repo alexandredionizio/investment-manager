@@ -23,7 +23,15 @@ class IbovBenchmarkServiceTest {
     @Test void shouldLoadEntirePeriodWhenDatabaseIsEmpty() {
         when(client.getIndexHistoricalQuotes(eq("^BVSP"),any(),eq("1d"))).thenReturn(response("^BVSP","2026-09-01","141000"));
         assertThat(service.load(start,start)).hasSize(1);
-        verify(client).getIndexHistoricalQuotes("^BVSP","6mo","1d");
+        verify(client).getIndexHistoricalQuotes("^BVSP","3mo","1d");
+    }
+    @Test void quarterBucketMustNotExpandAugustRequestToJuly() {
+        // 15/08/2026 is a Saturday; synchronization intentionally ignores weekends.
+        // Use the following Monday to verify the requested provider window.
+        when(client.getIndexHistoricalQuotes(eq("^BVSP"),any(),eq("1d")))
+                .thenReturn(response("^BVSP", "2026-08-17", "141000"));
+        assertThat(service.load(LocalDate.of(2026,8,17), LocalDate.of(2026,8,17))).hasSize(1);
+        verify(client).getIndexHistoricalQuotes("^BVSP", "3mo", "1d");
     }
     @Test void shouldNotCallBrapiWhenRequestedPeriodIsAlreadyStored() {
         f.put(q(BenchmarkType.IBOV,start.toString(),"141000"));

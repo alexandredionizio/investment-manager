@@ -119,41 +119,39 @@ public class IbovBenchmarkService {
         LocalDate today =
                 LocalDate.now(clock);
 
-        long daysFromStartDate =
-                ChronoUnit.DAYS.between(
-                        startDate,
-                        today
-                ) + 1;
+        // Calendar-month windows must not be rounded up to a larger, often
+        // plan-restricted Brapi range just because a month has 31 days.
+        long daysFromStartDate = ChronoUnit.DAYS.between(startDate, today);
 
-        if (daysFromStartDate <= 5) {
+        if (daysFromStartDate <= 4) {
             return "5d";
         }
 
-        if (daysFromStartDate <= 30) {
+        if (!startDate.isBefore(today.minusMonths(1))) {
             return "1mo";
         }
 
-        if (daysFromStartDate <= 90) {
+        if (!startDate.isBefore(today.minusMonths(3))) {
             return "3mo";
         }
 
-        if (daysFromStartDate <= 180) {
+        if (!startDate.isBefore(today.minusMonths(6))) {
             return "6mo";
         }
 
-        if (daysFromStartDate <= 365) {
+        if (!startDate.isBefore(today.minusYears(1))) {
             return "1y";
         }
 
-        if (daysFromStartDate <= 730) {
+        if (!startDate.isBefore(today.minusYears(2))) {
             return "2y";
         }
 
-        if (daysFromStartDate <= 1825) {
+        if (!startDate.isBefore(today.minusYears(5))) {
             return "5y";
         }
 
-        if (daysFromStartDate <= 3650) {
+        if (!startDate.isBefore(today.minusYears(10))) {
             return "10y";
         }
 

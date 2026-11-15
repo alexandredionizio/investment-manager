@@ -175,6 +175,13 @@ public class GlobalExceptionHandler {
         );
     }
 
+    @ExceptionHandler(com.investmanager.api.valuation.ValuationUnavailableException.class)
+    @ResponseStatus(HttpStatus.UNPROCESSABLE_ENTITY)
+    public ErrorResponse handleHistoricalValuationIncomplete(
+            com.investmanager.api.valuation.ValuationUnavailableException exception) {
+        return new ErrorResponse(422, "Avaliação histórica indisponível", exception.getMessage());
+    }
+
     @ExceptionHandler(UnsupportedAssetQuoteException.class)
     @ResponseStatus(HttpStatus.NOT_FOUND)
     public ErrorResponse handleUnsupportedAssetQuote(UnsupportedAssetQuoteException exception) {

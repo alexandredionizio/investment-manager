@@ -332,19 +332,9 @@ class BenchmarkComparisonServiceTest {
                 requestedEndDate
         )).thenReturn(List.of());
 
-        LocalDate lookbackStartDate =
-                effectiveStartDate.minusDays(7);
-
-        when(cdiBenchmarkService.load(
-                lookbackStartDate,
-                requestedEndDate
-        )).thenReturn(List.of());
-
-        when(ibovBenchmarkService.load(
-                lookbackStartDate,
-                requestedEndDate
-        )).thenReturn(List.of());
-
+        // No historical CDI observations were returned. A lookback cannot
+        // establish a confirmed baseline, so the service must not repeat a
+        // failed/empty fetch for an earlier interval.
         service.getComparison(
                 portfolioId,
                 userId,
@@ -366,17 +356,9 @@ class BenchmarkComparisonServiceTest {
                         requestedEndDate
                 );
 
-        verify(cdiBenchmarkService)
-                .load(
-                        lookbackStartDate,
-                        requestedEndDate
-                );
-
-        verify(ibovBenchmarkService)
-                .load(
-                        lookbackStartDate,
-                        requestedEndDate
-                );
+        // Neither provider should be queried for a longer interval without
+        // any confirmed quote in the originally requested window.
+        org.mockito.Mockito.verifyNoMoreInteractions(cdiBenchmarkService, ibovBenchmarkService);
     }
 
     @Test
@@ -537,6 +519,66 @@ class BenchmarkComparisonServiceTest {
 
         verify(ibovBenchmarkService)
                 .load(lookbackStartDate, monday);
+    }
+
+    @Test
+    void threeMonthWeekendWithoutVerifiedIbovBaselineDoesNotTriggerUnsupportedRange() {
+        var clock = java.time.Clock.fixed(java.time.Instant.parse("2026-11-15T15:00:00Z"),
+                java.time.ZoneId.of("America/Sao_Paulo"));
+        var compared = new BenchmarkComparisonService(portfolioReturnService, cdiBenchmarkService,
+                ibovBenchmarkService, new CdiReturnCalculator(), new IbovReturnCalculator(), clock);
+        LocalDate start = LocalDate.of(2026, 8, 15);
+        LocalDate end = LocalDate.of(2026, 11, 15);
+        when(portfolioReturnService.getReturns(14L, 10L, PortfolioHistoryPeriod.THREE_MONTHS,
+                null, null, end)).thenReturn(new PortfolioReturnResponse(14L, start, end,
+                BigDecimal.ZERO, List.of(portfolioPoint(start, "0"), portfolioPoint(end, "0.01"))));
+        when(cdiBenchmarkService.load(start,end)).thenReturn(List.of(benchmarkQuote(BenchmarkType.CDI,start,"0.05")));
+        when(ibovBenchmarkService.load(start,end)).thenReturn(List.of(
+                benchmarkQuote(BenchmarkType.IBOV, LocalDate.of(2026,8,17), "140000")));
+        var rows = compared.getComparison(14L,10L,PortfolioHistoryPeriod.THREE_MONTHS,null,null,end);
+        assertThat(rows).hasSize(2);
+        assertThat(rows).allSatisfy(row -> assertThat(row.ibovReturn()).isNull());
+        assertThat(rows.getFirst().cdiReturn()).isNotNull();
+        org.mockito.Mockito.verify(ibovBenchmarkService).load(start,end);
+        org.mockito.Mockito.verifyNoMoreInteractions(ibovBenchmarkService);
+    }
+
+    @Test
+    void ibovProviderFailurePreservesConfirmedPortfolioAndCdiWithoutInventingIbov() {
+        LocalDate start = LocalDate.of(2026, 10, 15);
+        LocalDate end = LocalDate.of(2026, 10, 16);
+        when(portfolioReturnService.getReturns(9L, 10L, PortfolioHistoryPeriod.ONE_MONTH,
+                null, null, end)).thenReturn(new PortfolioReturnResponse(9L, start, end,
+                new BigDecimal("0.10"), List.of(portfolioPoint(start, "0"), portfolioPoint(end, "0.10"))));
+        when(cdiBenchmarkService.load(start, end)).thenReturn(List.of(
+                benchmarkQuote(BenchmarkType.CDI, start, "0.05"),
+                benchmarkQuote(BenchmarkType.CDI, end, "0.05")));
+        when(ibovBenchmarkService.load(start, end))
+                .thenThrow(new com.investmanager.api.shared.integration.ExternalIntegrationException(502, "http_400"));
+        var result = service.getComparison(9L, 10L, PortfolioHistoryPeriod.ONE_MONTH, null, null, end);
+        assertThat(result).hasSize(2);
+        assertThat(result.get(1).portfolioReturn()).isEqualByComparingTo("0.10");
+        assertThat(result.get(1).cdiReturn()).isNotNull();
+        assertThat(result).allSatisfy(row -> assertThat(row.ibovReturn()).isNull());
+    }
+
+    @Test
+    void cdiProviderFailurePreservesConfirmedPortfolioAndIbovWithoutInventingCdi() {
+        LocalDate start = LocalDate.of(2026, 10, 15);
+        LocalDate end = LocalDate.of(2026, 10, 16);
+        when(portfolioReturnService.getReturns(9L, 10L, PortfolioHistoryPeriod.ONE_MONTH,
+                null, null, end)).thenReturn(new PortfolioReturnResponse(9L, start, end,
+                new BigDecimal("0.10"), List.of(portfolioPoint(start, "0"), portfolioPoint(end, "0.10"))));
+        when(cdiBenchmarkService.load(start, end))
+                .thenThrow(new com.investmanager.api.shared.integration.ExternalIntegrationException(503, "timeout"));
+        when(ibovBenchmarkService.load(start, end)).thenReturn(List.of(
+                benchmarkQuote(BenchmarkType.IBOV, start, "140000"),
+                benchmarkQuote(BenchmarkType.IBOV, end, "141400")));
+        var result = service.getComparison(9L, 10L, PortfolioHistoryPeriod.ONE_MONTH, null, null, end);
+        assertThat(result).hasSize(2);
+        assertThat(result.get(1).portfolioReturn()).isEqualByComparingTo("0.10");
+        assertThat(result.get(1).ibovReturn()).isNotNull();
+        assertThat(result).allSatisfy(row -> assertThat(row.cdiReturn()).isNull());
     }
 
     private PortfolioReturnSeriesPoint portfolioPoint(
