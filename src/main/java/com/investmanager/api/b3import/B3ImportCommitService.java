@@ -97,17 +97,42 @@ public class B3ImportCommitService {
         }
     }
 
+    /** IM-064: importa somente grupos de ativo integralmente seguros; registra todas as exclusões. */
+    public B3ImportCommitResponse commitPartial(MultipartFile file, Long portfolioId, Long userId, boolean confirmed) {
+        if (!confirmed) throw badRequest("Confirme expressamente a importação parcial.");
+        if (portfolioId == null || userId == null) throw badRequest("Carteira inválida.");
+        try {
+            return executor.execute(() -> commitAtomically(file, portfolioId, userId, true));
+        } catch (RuntimeException rejected) {
+            try {
+                if (portfolios.findByIdAndUserId(portfolioId, userId).isPresent()) {
+                    rejectionAudit.record(file, portfolioId, userId,
+                            rejected instanceof ResponseStatusException status
+                                    ? status.getReason() == null ? "Importação recusada." : status.getReason()
+                                    : "Importação parcial não concluída; nenhuma operação deste lote foi gravada.");
+                }
+            } catch (RuntimeException auditFailure) { rejected.addSuppressed(auditFailure); }
+            throw rejected;
+        }
+    }
+
     private B3ImportCommitResponse commitAtomically(MultipartFile file, Long portfolioId, Long userId) {
+        return commitAtomically(file, portfolioId, userId, false);
+    }
+
+    private B3ImportCommitResponse commitAtomically(MultipartFile file, Long portfolioId, Long userId,
+                                                    boolean partial) {
         // A linha da carteira serializa importações concorrentes na MESMA carteira.
         Portfolio portfolio = portfolios.findByIdAndUserId(portfolioId, userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Carteira não encontrada."));
         entityManager.lock(portfolio, LockModeType.PESSIMISTIC_WRITE);
 
         B3PreviewResponse preview = previews.preview(file);
-        if (preview.totalRows() == 0 || preview.invalidRows() > 0 || preview.totalRows() > B3SpreadsheetPreviewService.MAX_ROWS)
+        if (preview.totalRows() == 0 || (!partial && preview.invalidRows() > 0)
+                || preview.totalRows() > B3SpreadsheetPreviewService.MAX_ROWS)
             throw conflict("A planilha tem linhas inválidas ou está vazia.");
         B3MatchResponse matches = matching.match(file);
-        if (matches.totalRows() != preview.totalRows() || matches.matchedRows() != preview.totalRows())
+        if (matches.totalRows() != preview.totalRows() || (!partial && matches.matchedRows() != preview.totalRows()))
             throw conflict("Todos os ativos e corretoras precisam estar identificados.");
         Map<Integer, B3MatchResponse.Row> matched = matches.rows().stream()
                 .collect(Collectors.toMap(B3MatchResponse.Row::excelRow, Function.identity(), (a,b) -> {
@@ -115,9 +140,23 @@ public class B3ImportCommitService {
                 }));
         if (matched.size() != preview.rows().size()) throw conflict("A prévia e o cadastro divergem.");
 
+        List<B3PreviewRow> selected = preview.rows();
+        List<B3PartialImportSelection.Excluded> excluded = List.of();
+        if (partial) {
+            B3ReconciliationResponse early = reconciliation.reconcile(file, portfolioId, userId);
+            B3PartialImportSelection.Result eligibility = B3PartialImportSelection.evaluate(preview, early);
+            selected = eligibility.accepted();
+            excluded = eligibility.excluded();
+            if (selected.isEmpty()) {
+                if (!excluded.isEmpty()) rejectionAudit.recordPartial(file, portfolioId, userId, null, excluded);
+                return new B3ImportCommitResponse(null, portfolioId, "NO_ELIGIBLE_ROWS", 0, List.of(), excluded.size());
+            }
+        }
+        // Apenas linhas selecionadas integram o hash e os vínculos do lote.
+        B3PreviewResponse effective = new B3PreviewResponse(preview.fileName(), selected.size(), selected.size(), 0, selected);
         // Hash sem nome do arquivo, metadados de Excel, nem diferenças numéricas 50.0/50.00.
         // Inclui dados de negócio, IDs resolvidos e ordem das linhas para reimportações idênticas.
-        String hash = fingerprint(preview, matched);
+        String hash = fingerprint(effective, matched);
         List<B3ImportCommitResponse> previous = jdbc.query("""
                 SELECT id, row_count FROM b3_import_batches
                 WHERE portfolio_id = ? AND content_sha256 = ?
@@ -138,7 +177,7 @@ public class B3ImportCommitService {
         // transações iguais podem ser reenvios OU negociações legítimas distintas.
         // Após o teste de hash do lote completo, bloquear a ambiguidade e exigir revisão
         // humana, sempre antes da gravação financeira. A trava da carteira já foi obtida.
-        for (B3PreviewRow row : preview.rows()) {
+        for (B3PreviewRow row : selected) {
             var link = matched.get(row.excelRow());
             Long overlap = jdbc.queryForObject("""
                     SELECT COUNT(*) FROM b3_import_batch_rows imported
@@ -161,7 +200,7 @@ public class B3ImportCommitService {
 
         // Contrato de seguranca: nao recriar silenciosamente uma operacao B3 estornada,
         // mesmo que o arquivo tenha sido alterado e seu hash nao coincida com o lote original.
-        for (B3PreviewRow row : preview.rows()) {
+        for (B3PreviewRow row : selected) {
             var link = matched.get(row.excelRow());
             long matchingReversed = jdbc.queryForObject("""
                 SELECT count(*) FROM b3_transaction_reversals v
@@ -177,7 +216,7 @@ public class B3ImportCommitService {
         }
 
         // Nunca permitir que um ticker da B3 seja registrado sobre um cadastro de outra classe/bolsa.
-        for (B3PreviewRow row : preview.rows()) {
+        for (B3PreviewRow row : selected) {
             B3MatchResponse.Row link = matched.get(row.excelRow());
             Asset asset = assets.findById(link.assetId())
                     .orElseThrow(() -> conflict("Ativo da linha " + row.excelRow() + " não existe mais."));
@@ -185,10 +224,10 @@ public class B3ImportCommitService {
                     || (asset.getExchange() != null && !asset.getExchange().isBlank()
                         && !"B3".equalsIgnoreCase(asset.getExchange())))
                 throw conflict("Ativo da linha " + row.excelRow() + " não está elegível como B3.");
-            if (!row.ticker().equalsIgnoreCase(asset.getTicker())) {
+            if (!B3TradingTicker.catalogTicker(row.ticker()).equalsIgnoreCase(asset.getTicker())) {
                 // Ticker histórico: a prévia deve continuar resolvendo uma identidade única
                 // no instante da gravação. Não aceitar colisão com ticker atual de outro ativo.
-                String ticker = row.ticker().strip().toUpperCase(Locale.ROOT);
+                String ticker = B3TradingTicker.catalogTicker(row.ticker());
                 Set<Long> candidates = new HashSet<>();
                 assets.findByNormalizedTicker(ticker).forEach(a -> candidates.add(a.getId()));
                 assets.findByConfirmedB3Ticker(ticker).forEach(a -> candidates.add(a.getId()));
@@ -199,13 +238,13 @@ public class B3ImportCommitService {
         }
 
         // Bloqueio ordenado POR ATIVO: coordenação idêntica ao registro manual, evita deadlock entre lotes.
-        matched.values().stream().map(B3MatchResponse.Row::assetId).distinct().sorted()
+        selected.stream().map(row -> matched.get(row.excelRow()).assetId()).distinct().sorted()
                 .forEach(assetId -> locks.acquire(portfolioId, assetId));
 
         // IM-042: verificar conflitos manuais APÓS obter os locks dos ativos e
         // revalidar o histórico. Assim, operações manuais concorrentes não passam
         // entre a conferência e a gravação do lote.
-        for (B3PreviewRow row : preview.rows()) {
+        for (B3PreviewRow row : selected) {
             var link = matched.get(row.excelRow());
             // IM-042: uma negociação manual idêntica também pode representar a mesma
             // execução B3. Sem ID de execução na planilha, nunca a duplica automaticamente.
@@ -229,13 +268,14 @@ public class B3ImportCommitService {
 
         // Só após adquirir TODOS os locks fazemos a revalidação contra o histórico mais recente.
         B3ReconciliationResponse validation = reconciliation.reconcile(file, portfolioId, userId);
-        if (validation.totalRows() != preview.totalRows() || validation.readyRows() != preview.totalRows()
-                || validation.reviewRows() != 0 || validation.blockedRows() != 0)
+        if (validation.totalRows() != preview.totalRows() ||
+                (partial ? !B3PartialImportSelection.containsAllReady(validation, selected)
+                    : validation.readyRows() != preview.totalRows() || validation.reviewRows() != 0 || validation.blockedRows() != 0))
             throw conflict("Conciliação alterada ou pendente. Refaça a conferência B3; nenhuma operação foi gravada.");
 
         // Conservador: não importar derivativos, mercados não à vista, prazos ou divergências de valor.
-        for (B3PreviewRow row : preview.rows()) {
-            if (!row.warnings().isEmpty() || !("MERCADO A VISTA".equals(normalizeMarket(row.market())) || "VISTA".equals(normalizeMarket(row.market())))
+        for (B3PreviewRow row : selected) {
+            if (!row.warnings().isEmpty() || !supportedMarket(row)
                 || (row.expiry() != null && !row.expiry().isBlank() && !"-".equals(row.expiry().strip()))
                 || row.tradeDate() == null || row.tradeDate().isAfter(LocalDate.now())
                 || row.quantity() == null || row.unitPrice() == null || row.totalValue() == null
@@ -247,11 +287,11 @@ public class B3ImportCommitService {
         Long batchId = jdbc.queryForObject("""
                 INSERT INTO b3_import_batches(portfolio_id, user_id, content_sha256, source_filename, row_count)
                 VALUES (?, ?, ?, ?, ?) RETURNING id
-                """, Long.class, portfolioId, userId, hash, preview.fileName(), preview.totalRows());
+                """, Long.class, portfolioId, userId, hash, preview.fileName(), selected.size());
         if (batchId == null) throw new IllegalStateException("O lote não recebeu identificador.");
 
         List<B3ImportCommitResponse.ImportedRow> rows = new ArrayList<>();
-        List<B3PreviewRow> sorted = preview.rows().stream()
+        List<B3PreviewRow> sorted = selected.stream()
                 .sorted(Comparator.comparing(B3PreviewRow::tradeDate).thenComparingInt(B3PreviewRow::excelRow))
                 .toList();
         for (B3PreviewRow row : sorted) {
@@ -266,8 +306,23 @@ public class B3ImportCommitService {
                     """, batchId, row.excelRow(), saved.id());
             rows.add(new B3ImportCommitResponse.ImportedRow(row.excelRow(), saved.id()));
         }
+        if (partial && !excluded.isEmpty()) {
+            // Executado NA MESMA transação do lote: falha na auditoria também causa rollback financeiro.
+            rejectionAudit.recordPartial(file, portfolioId, userId, batchId, excluded);
+        }
         rows.sort(Comparator.comparingInt(B3ImportCommitResponse.ImportedRow::excelRow));
-        return new B3ImportCommitResponse(batchId, portfolioId, "IMPORTED", rows.size(), List.copyOf(rows));
+        return new B3ImportCommitResponse(batchId, portfolioId,
+                partial && !excluded.isEmpty() ? "PARTIALLY_IMPORTED" : "IMPORTED",
+                rows.size(), List.copyOf(rows), partial ? excluded.size() : 0);
+    }
+
+    static boolean supportedMarket(B3PreviewRow row) {
+        String market = normalizeMarket(row.market());
+        if ("MERCADO A VISTA".equals(market) || "VISTA".equals(market)) return true;
+        // Fracionário é a mesma ação/cota, mas somente para ticker com F validado.
+        return ("FRACIONARIO".equals(market) || "MERCADO FRACIONARIO".equals(market))
+                && row.ticker() != null
+                && !B3TradingTicker.catalogTicker(row.ticker()).equalsIgnoreCase(row.ticker());
     }
 
     static String fingerprint(B3PreviewResponse preview, Map<Integer, B3MatchResponse.Row> matched) {

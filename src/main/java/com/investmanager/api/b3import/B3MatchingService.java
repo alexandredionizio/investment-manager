@@ -55,7 +55,7 @@ public class B3MatchingService {
                 continue;
             }
 
-            String ticker = normalize(row.ticker());
+            String ticker = B3TradingTicker.catalogTicker(normalize(row.ticker()));
             // A planilha de negociações não contém ISIN nem classe. Cruzamos somente
             // tickers e aliases B3 previamente confirmados; qualquer colisão exige revisão.
             Map<Long, Asset> candidates = new LinkedHashMap<>();

@@ -35,6 +35,40 @@ public class B3ImportCommitController {
         return rejectionAudit.find(portfolioId, userId);
     }
 
+    /** Grava operações elegíveis e registra as pendentes no mesmo commit transacional. */
+    @PostMapping(value = "/commit-partial", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public B3ImportCommitResponse commitPartial(@RequestParam("file") MultipartFile file,
+                                                 @RequestParam("portfolioId") Long portfolioId,
+                                                 @RequestParam("confirmed") boolean confirmed,
+                                                 Authentication authentication) {
+        return service.commitPartial(file, portfolioId, Long.valueOf(authentication.getName()), confirmed);
+    }
+
+    public record ResolveRequest(String note, boolean confirmed) {}
+
+    @PostMapping("/rejected-attempts/{attemptId}/rows/{excelRow}/resolve")
+    public void resolveRejectedRow(@PathVariable long attemptId, @PathVariable int excelRow,
+                                   @RequestParam Long portfolioId, @RequestBody ResolveRequest request,
+                                   Authentication authentication) {
+        Long userId = Long.valueOf(authentication.getName());
+        service.batches(portfolioId, userId);
+        if (request == null || !request.confirmed())
+            throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "Confirme expressamente a resolução da linha.");
+        rejectionAudit.resolveRow(attemptId, excelRow, portfolioId, userId, request.note());
+    }
+
+    @PostMapping("/rejected-attempts/{attemptId}/resolve")
+    public void resolveRejected(@PathVariable long attemptId, @RequestParam Long portfolioId,
+                                @RequestBody ResolveRequest request, Authentication authentication) {
+        Long userId = Long.valueOf(authentication.getName());
+        service.batches(portfolioId, userId); // existing owner check
+        if (request == null || !request.confirmed())
+            throw new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.BAD_REQUEST, "Confirme expressamente o encerramento da pendência.");
+        rejectionAudit.resolve(attemptId, portfolioId, userId, request.note());
+    }
+
     public record ReversalRequest(String reason, boolean confirmed) {}
 
     @GetMapping("/linked-transactions")

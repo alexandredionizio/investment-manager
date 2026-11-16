@@ -63,4 +63,25 @@ class B3ImportRejectionAuditServiceTest {
         audit.record(file, 6L, 7L, "Conciliação alterada ou pendente.");
         verify(jdbc, never()).update(startsWith("INSERT INTO b3_import_rejected_rows"), any(Object[].class));
     }
+
+    @Test void partialAuditStoresOnlyExcludedRowsWithOriginalTicker() {
+        when(jdbc.queryForObject(startsWith("INSERT INTO b3_import_rejected_attempts"),
+                eq(Long.class), eq(6L), eq(7L), eq("movimentos.xlsx"), anyString(),
+                contains("parcial"), eq(91L))).thenReturn(94L);
+        audit.recordPartial(file, 6L, 7L, 91L, List.of(
+                new B3PartialImportSelection.Excluded(4, "BARI11", "Ativo sem identidade confirmada")));
+        verify(jdbc).update(startsWith("INSERT INTO b3_import_rejected_rows"),
+                eq(94L), eq(4), eq("Ativo sem identidade confirmada"), eq("BARI11"));
+        verify(jdbc, never()).update(contains("transactions"), any(Object[].class));
+    }
+
+    @Test void lineResolutionRequiresExplanationAndOwnerScopedUpdate() {
+        assertThrows(IllegalArgumentException.class, () -> audit.resolveRow(12, 4, 6L, 7L, "ok"));
+        verifyNoInteractions(jdbc);
+        when(jdbc.update(startsWith("UPDATE b3_import_rejected_rows"),
+                eq("Linha corrigida e reimportada"), eq(12L), eq(4), eq(6L), eq(7L))).thenReturn(1);
+        audit.resolveRow(12, 4, 6L, 7L, "Linha corrigida e reimportada");
+        verify(jdbc).update(startsWith("UPDATE b3_import_rejected_rows"),
+                eq("Linha corrigida e reimportada"), eq(12L), eq(4), eq(6L), eq(7L));
+    }
 }

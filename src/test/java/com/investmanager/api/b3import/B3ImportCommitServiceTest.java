@@ -276,4 +276,57 @@ class B3ImportCommitServiceTest {
         verifyNoInteractions(rejectionAudit);
     }
 
+
+    @Test void partialCommitSavesSafeAssetAndAuditsUnknownWithoutTouchingItsTransactions() {
+        B3PreviewRow known = row(2, "Compra", "3");
+        B3PreviewRow unknown = new B3PreviewRow(3, DAY, "Compra", "Mercado à Vista", "", "XP",
+                "BARI11", BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, List.of(), List.of());
+        when(previews.preview(file)).thenReturn(new B3PreviewResponse("test.xlsx", 2, 2, 0, List.of(known, unknown)));
+        when(matching.match(file)).thenReturn(new B3MatchResponse("test.xlsx",2,1,1,0,List.of(
+                new B3MatchResponse.Row(2,"PETR4","XP","MATCHED",1L,"MATCHED",2L,List.of(),List.of()),
+                new B3MatchResponse.Row(3,"BARI11","XP","NOT_FOUND",null,"MATCHED",2L,List.of(),List.of("Ativo não encontrado")))));
+        when(reconciliation.reconcile(file, PORTFOLIO, USER)).thenReturn(new B3ReconciliationResponse(
+                "test.xlsx",PORTFOLIO,2,1,0,1,List.of(
+                new B3ReconciliationResponse.Row(2, DAY, "PETR4", "XP", "Compra",1L,2L,
+                        known.quantity(),known.unitPrice(),"READY",List.of()),
+                new B3ReconciliationResponse.Row(3, DAY, "BARI11", "XP", "Compra",null,2L,
+                        unknown.quantity(),unknown.unitPrice(),"BLOCKED",List.of("Ativo não encontrado")))));
+        // Importacao parcial: simula um lote ainda inexistente e sem operacoes estornadas.
+        when(jdbc.query(anyString(), any(RowMapper.class), eq(PORTFOLIO), anyString()))
+                .thenReturn(List.of());
+        when(jdbc.queryForObject(startsWith("SELECT count(*) FROM b3_transaction_reversals"),
+                eq(Long.class), eq(PORTFOLIO), eq(1L), eq(2L), eq("BUY"), eq(DAY),
+                eq(new BigDecimal("3")), eq(BigDecimal.TEN))).thenReturn(0L);
+        when(jdbc.queryForObject(startsWith("INSERT INTO b3_import_batches"), eq(Long.class),
+                eq(PORTFOLIO), eq(USER), anyString(), eq("test.xlsx"), eq(1))).thenReturn(91L);
+        when(transactions.createConfirmed(any(), eq(USER), eq("PETR4")))
+                .thenReturn(new TransactionResponse(84L, PORTFOLIO, 1L, "PETR4", 2L, "XP",
+                        com.investmanager.api.transaction.TransactionType.BUY,
+                        new BigDecimal("3"), BigDecimal.TEN, DAY));
+        var result = service.commitPartial(file, PORTFOLIO, USER, true);
+        assertEquals("PARTIALLY_IMPORTED", result.status());
+        assertEquals(1, result.importedRows());
+        assertEquals(1, result.rejectedRows());
+        verify(transactions, times(1)).createConfirmed(any(), eq(USER), eq("PETR4"));
+        verify(rejectionAudit).recordPartial(eq(file),eq(PORTFOLIO),eq(USER),eq(91L),
+                argThat(rows -> rows.size()==1 && rows.getFirst().ticker().equals("BARI11")));
+    }
+
+    @Test void partialCommitWithOnlyUnknownAssetsRecordsRejectionsAndNoFinancialBatch() {
+        var unknown = new B3PreviewRow(2,DAY,"Compra","Mercado à Vista","","XP",
+                "BARI11",BigDecimal.ONE,BigDecimal.TEN,BigDecimal.TEN,List.of(),List.of());
+        when(previews.preview(file)).thenReturn(new B3PreviewResponse("test.xlsx",1,1,0,List.of(unknown)));
+        when(matching.match(file)).thenReturn(new B3MatchResponse("test.xlsx",1,0,1,0,List.of(
+                new B3MatchResponse.Row(2,"BARI11","XP","NOT_FOUND",null,"MATCHED",2L,List.of(),List.of()))));
+        when(reconciliation.reconcile(file, PORTFOLIO, USER)).thenReturn(new B3ReconciliationResponse(
+                "test.xlsx",PORTFOLIO,1,0,0,1,List.of(
+                new B3ReconciliationResponse.Row(2,DAY,"BARI11","XP","Compra",null,2L,
+                        BigDecimal.ONE,BigDecimal.TEN,"BLOCKED",List.of("Ativo desconhecido")))));
+        var result = service.commitPartial(file, PORTFOLIO, USER, true);
+        assertEquals("NO_ELIGIBLE_ROWS",result.status());
+        assertEquals(0,result.importedRows());
+        assertEquals(1,result.rejectedRows());
+        verifyNoInteractions(transactions, locks);
+        verify(rejectionAudit).recordPartial(eq(file),eq(PORTFOLIO),eq(USER),isNull(),anyList());
+    }
 }

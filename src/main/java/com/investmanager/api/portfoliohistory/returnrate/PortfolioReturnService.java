@@ -1,6 +1,7 @@
 package com.investmanager.api.portfoliohistory.returnrate;
 
 import com.investmanager.api.asset.Asset;
+import com.investmanager.api.asset.AssetType;
 import com.investmanager.api.income.Income;
 import com.investmanager.api.income.service.IncomePaymentPolicy;
 import com.investmanager.api.income.repository.IncomeRepository;
@@ -110,6 +111,39 @@ public class PortfolioReturnService {
             LocalDate customEndDate,
             LocalDate endDate) {
 
+        return getReturnsForClass(portfolioId, userId, period, customStartDate, customEndDate, endDate, null);
+    }
+
+    public PortfolioReturnResponse getReturnsForClass(
+            Long portfolioId,
+            Long userId,
+            PortfolioHistoryPeriod period,
+            LocalDate customStartDate,
+            LocalDate customEndDate,
+            LocalDate endDate,
+            AssetType assetClass) {
+
+        return getReturnsScoped(portfolioId, userId, period, customStartDate,
+                customEndDate, endDate, assetClass, null);
+    }
+
+    /** Same historical TWR methodology, scoped to one instrument within the authorized portfolio. */
+    public PortfolioReturnResponse getReturnsForAsset(
+            Long portfolioId, Long userId, PortfolioHistoryPeriod period,
+            LocalDate customStartDate, LocalDate customEndDate,
+            LocalDate endDate, Long assetId) {
+        if (assetId == null || assetId <= 0) {
+            throw new IllegalArgumentException("Ativo inválido");
+        }
+        return getReturnsScoped(portfolioId, userId, period, customStartDate,
+                customEndDate, endDate, null, assetId);
+    }
+
+    private PortfolioReturnResponse getReturnsScoped(
+            Long portfolioId, Long userId, PortfolioHistoryPeriod period,
+            LocalDate customStartDate, LocalDate customEndDate,
+            LocalDate endDate, AssetType assetClass, Long assetId) {
+
         validatePortfolioOwnership(
                 portfolioId,
                 userId
@@ -120,7 +154,10 @@ public class PortfolioReturnService {
                         .findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(
                                 portfolioId,
                                 userId
-                        );
+                        ).stream()
+                        .filter(transaction -> (assetClass == null || transaction.getAsset().getType() == assetClass)
+                                && (assetId == null || assetId.equals(transaction.getAsset().getId())))
+                        .toList();
 
         LocalDate paymentCutoff = incomePaymentPolicy.today();
         List<Income> incomes =
@@ -130,6 +167,8 @@ public class PortfolioReturnService {
                                 userId
                         ).stream()
                         .filter(income -> !income.getPaymentDate().isAfter(paymentCutoff))
+                        .filter(income -> (assetClass == null || income.getAsset().getType() == assetClass)
+                                && (assetId == null || assetId.equals(income.getAsset().getId())))
                         .toList();
 
         LocalDate firstTransactionDate =
@@ -378,6 +417,10 @@ public class PortfolioReturnService {
                 );
             }
         }
+    }
+
+    public void validateOwnership(Long portfolioId, Long userId) {
+        validatePortfolioOwnership(portfolioId, userId);
     }
 
     private void validatePortfolioOwnership(
