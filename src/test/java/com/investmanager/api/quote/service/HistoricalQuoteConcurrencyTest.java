@@ -23,10 +23,10 @@ class HistoricalQuoteConcurrencyTest {
     final CountDownLatch entered=new CountDownLatch(1),release=new CountDownLatch(1);
     final AtomicBoolean fail=new AtomicBoolean();
     final ExternalIntegrationException failure=new ExternalIntegrationException(504,"timeout");
-    final LocalDate start=LocalDate.of(2026,9,1),end=start.plusDays(1);
+    final LocalDate start=LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo")).minusDays(10),end=start.plusDays(1);
     final BrapiHistoricalResponse payload=new BrapiHistoricalResponse(List.of(new BrapiHistoricalResult(
             "TEST11","TEST11",false,new BrapiHistoricalData("1d","1mo",List.of(
-                    new BrapiHistoricalPrice(1788318000L,null,null,null,BigDecimal.TEN,null,null))))),null,null);
+                    new BrapiHistoricalPrice(start.atStartOfDay(java.time.ZoneId.of("America/Sao_Paulo")).toEpochSecond(),null,null,null,BigDecimal.TEN,null,null))))),null,null);
     final HistoricalQuoteService service;
 
     HistoricalQuoteConcurrencyTest() {
@@ -34,7 +34,7 @@ class HistoricalQuoteConcurrencyTest {
         when(support.requireSupported(anyString())).thenAnswer(inv->inv.getArgument(0));
         when(cache.get(anyString())).thenAnswer(inv->values.get(inv.<String>getArgument(0)));
         doAnswer(inv->{values.put(inv.getArgument(0),inv.getArgument(1));return null;}).when(cache).put(anyString(),anyString(),any());
-        when(provider.getHistoricalQuotes(anyString(),any(LocalDate.class),any(LocalDate.class),eq("1d")))
+        when(provider.getHistoricalQuotes(anyString(),eq("3mo"),eq("1d")))
                 .thenAnswer(inv->{
                     if(inv.<String>getArgument(0).equals("TEST11")) {
                         entered.countDown();
@@ -56,11 +56,11 @@ class HistoricalQuoteConcurrencyTest {
             var waiter=pool.submit(()->load("TEST11"));
             try {
                 assertThatThrownBy(()->waiter.get(100,TimeUnit.MILLISECONDS)).isInstanceOf(TimeoutException.class);
-                verify(provider,times(1)).getHistoricalQuotes(anyString(),any(LocalDate.class),any(LocalDate.class),eq("1d"));
+                verify(provider,times(1)).getHistoricalQuotes(anyString(),eq("3mo"),eq("1d"));
             } finally {release.countDown();}
             assertThat(waiter.get(2,TimeUnit.SECONDS)).isEqualTo(owner.get(2,TimeUnit.SECONDS));
             assertThat(load("TEST11")).hasSize(1);
-            verify(provider,times(1)).getHistoricalQuotes(anyString(),any(LocalDate.class),any(LocalDate.class),eq("1d"));
+            verify(provider,times(1)).getHistoricalQuotes(anyString(),eq("3mo"),eq("1d"));
         }
     }
 
@@ -85,10 +85,10 @@ class HistoricalQuoteConcurrencyTest {
             assertThatThrownBy(()->owner.get(2,TimeUnit.SECONDS)).hasCause(failure);
             assertThatThrownBy(()->waiter.get(2,TimeUnit.SECONDS)).hasCause(failure);
             verify(cache,never()).put(anyString(),anyString(),any());
-            verify(provider,times(1)).getHistoricalQuotes(anyString(),any(LocalDate.class),any(LocalDate.class),eq("1d"));
+            verify(provider,times(1)).getHistoricalQuotes(anyString(),eq("3mo"),eq("1d"));
             fail.set(false);
             assertThat(load("TEST11")).hasSize(1);
-            verify(provider,times(2)).getHistoricalQuotes(anyString(),any(LocalDate.class),any(LocalDate.class),eq("1d"));
+            verify(provider,times(2)).getHistoricalQuotes(anyString(),eq("3mo"),eq("1d"));
         }
     }
 
@@ -108,7 +108,7 @@ class HistoricalQuoteConcurrencyTest {
                 assertThat(owner.isDone()).isFalse();
             } finally {release.countDown();}
             assertThat(owner.get(2,TimeUnit.SECONDS)).hasSize(1);
-            verify(provider,times(1)).getHistoricalQuotes(anyString(),any(LocalDate.class),any(LocalDate.class),eq("1d"));
+            verify(provider,times(1)).getHistoricalQuotes(anyString(),eq("3mo"),eq("1d"));
         }
     }
 }

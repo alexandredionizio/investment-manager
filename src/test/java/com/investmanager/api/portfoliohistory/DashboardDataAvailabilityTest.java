@@ -260,17 +260,6 @@ class DashboardDataAvailabilityTest {
                 new CdiReturnCalculator(), new IbovReturnCalculator());
         var comparisonMvc = MockMvcBuilders.standaloneSetup(new BenchmarkComparisonController(realComparison))
                 .setControllerAdvice(new GlobalExceptionHandler()).build();
-        if (cachedCdi) {
-            comparisonMvc.perform(get("/api/v1/portfolios/1/benchmark-comparison")
-                    .param("period", "CUSTOM").param("startDate", first.toString()).param("endDate", end.toString())
-                    .principal(new UsernamePasswordAuthenticationToken("10", null, List.of())))
-                    .andExpect(status().isBadGateway())
-                    .andExpect(jsonPath("$.error").value("Falha na integração externa"));
-            assertThat(fixture.rows).hasSize(1);
-            verifyNoInteractions(fixture.writer);
-            bcbServer.verify();
-            return;
-        }
         var response = comparisonMvc.perform(get("/api/v1/portfolios/1/benchmark-comparison")
                         .param("period", "CUSTOM").param("startDate", first.toString()).param("endDate", end.toString())
                         .principal(new UsernamePasswordAuthenticationToken("10", null, List.of())))
@@ -278,11 +267,13 @@ class DashboardDataAvailabilityTest {
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[1].portfolioReturn").value(0))
                 .andExpect(jsonPath("$[1].ibovReturn").value(0.1));
+        response.andExpect(content().string(org.hamcrest.Matchers.containsString("\"cdiReturn\":null")));
+        response.andExpect(jsonPath("$[*].cdiReturn", org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.nullValue())));
+        assertThat(fixture.rows).hasSize(cachedCdi ? 1 : 0);
+        verifyNoInteractions(fixture.writer);
         if (cachedCdi) {
-            response.andExpect(jsonPath("$[1].cdiReturn").value(0));
-        } else {
-            response.andExpect(content().string(org.hamcrest.Matchers.containsString("\"cdiReturn\":null")));
-            response.andExpect(jsonPath("$[*].cdiReturn", org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.nullValue())));
+            assertThat(benchmarkRepository.findByBenchmarkAndDateBetweenOrderByDateAsc(BenchmarkType.CDI, first, end))
+                    .containsExactly(storedQuote);
         }
         verify(benchmarkRepository, never()).save(any());
         bcbServer.verify();

@@ -31,6 +31,34 @@ public class BrapiClient {
                             || result.data().regularMarketPrice().signum() < 0 || !"BRL".equals(result.data().currency())) invalid();
                 });
     }
+    // Batch snapshots for the market strip. Invalid/missing rows are isolated by the caller.
+    public BrapiQuoteResponse getTickerStocks(String symbols) {
+        return get("ticker_stocks", symbols,
+                uri -> uri.path("/api/v2/stocks/quote").queryParam("symbols", symbols).build(),
+                BrapiQuoteResponse.class, response -> {
+                    if (response == null || response.results() == null) invalid();
+                });
+    }
+    public BrapiTickerIndexResponse getTickerIndex(String symbol) {
+        return get("ticker_index", symbol, uri -> uri.path("/api/quote/{symbol}").build(symbol),
+                BrapiTickerIndexResponse.class, response -> {
+                    if (response == null || response.results() == null) invalid();
+                });
+    }
+    public BrapiCurrencyResponse getTickerCurrency(String pair) {
+        return get("ticker_currency", pair,
+                uri -> uri.path("/api/v2/currency").queryParam("currency", pair).build(),
+                BrapiCurrencyResponse.class, response -> {
+                    if (response == null || response.currency() == null) invalid();
+                });
+    }
+    public BrapiCurrencyResponse getTickerCurrencies() {
+        return get("ticker_currencies", "EUR-BRL,USD-BRL",
+                uri -> uri.path("/api/v2/currency").queryParam("currency", "EUR-BRL,USD-BRL").build(),
+                BrapiCurrencyResponse.class, response -> {
+                    if (response == null || response.currency() == null) invalid();
+                });
+    }
     public BrapiHistoricalResponse getHistoricalQuotes(String symbol, String range, String interval) {
         return get("history", symbol, uri -> uri.path("/api/v2/stocks/historical")
                 .queryParam("symbols", symbol).queryParam("range", range).queryParam("interval", interval).build(),

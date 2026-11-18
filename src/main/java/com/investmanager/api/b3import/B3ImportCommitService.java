@@ -24,6 +24,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.time.OffsetDateTime;
 import java.util.*;
 import java.util.function.Function;
@@ -273,10 +276,10 @@ public class B3ImportCommitService {
                     : validation.readyRows() != preview.totalRows() || validation.reviewRows() != 0 || validation.blockedRows() != 0))
             throw conflict("Conciliação alterada ou pendente. Refaça a conferência B3; nenhuma operação foi gravada.");
 
-        // Conservador: não importar derivativos, mercados não à vista, prazos ou divergências de valor.
+        // Conservador: não importar derivativos, mercados não à vista, vencimentos incompatíveis ou valores divergentes.
         for (B3PreviewRow row : selected) {
             if (!row.warnings().isEmpty() || !supportedMarket(row)
-                || (row.expiry() != null && !row.expiry().isBlank() && !"-".equals(row.expiry().strip()))
+                || !supportedExpiry(row)
                 || row.tradeDate() == null || row.tradeDate().isAfter(LocalDate.now())
                 || row.quantity() == null || row.unitPrice() == null || row.totalValue() == null
                 || row.quantity().stripTrailingZeros().scale() > 8 || row.unitPrice().stripTrailingZeros().scale() > 8
@@ -314,6 +317,26 @@ public class B3ImportCommitService {
         return new B3ImportCommitResponse(batchId, portfolioId,
                 partial && !excluded.isEmpty() ? "PARTIALLY_IMPORTED" : "IMPORTED",
                 rows.size(), List.copyOf(rows), partial ? excluded.size() : 0);
+    }
+
+    private static final DateTimeFormatter B3_EXPIRY_DATE = DateTimeFormatter.ofPattern("dd/MM/uuuu")
+            .withResolverStyle(ResolverStyle.STRICT);
+
+    /**
+     * A B3 pode repetir a data da negociação em Prazo/Vencimento para uma operação à vista.
+     * Isso não representa um derivativo. Datas diferentes, inválidas e prazos de outros
+     * mercados continuam inelegíveis para importação automática.
+     */
+    static boolean supportedExpiry(B3PreviewRow row) {
+        String expiry = row.expiry();
+        if (expiry == null || expiry.isBlank() || "-".equals(expiry.strip())) return true;
+        if (row.tradeDate() == null || !"MERCADO A VISTA".equals(normalizeMarket(row.market()))
+                && !"VISTA".equals(normalizeMarket(row.market()))) return false;
+        try {
+            return LocalDate.parse(expiry.strip(), B3_EXPIRY_DATE).equals(row.tradeDate());
+        } catch (DateTimeParseException invalid) {
+            return false;
+        }
     }
 
     static boolean supportedMarket(B3PreviewRow row) {

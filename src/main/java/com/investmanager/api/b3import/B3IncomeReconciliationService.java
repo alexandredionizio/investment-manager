@@ -10,10 +10,13 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
+import java.time.LocalDate;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.regex.Pattern;
 
 /** IM-054: correspondência de ativos e suspeitas de repetição, SEM GRAVAÇÃO. */
@@ -40,6 +43,10 @@ public class B3IncomeReconciliationService {
         if (portfolioId == null || userId == null || portfolios.findByIdAndUserId(portfolioId, userId).isEmpty())
             throw new IllegalArgumentException("Carteira não encontrada ou não pertence ao usuário autenticado.");
         var preview = previews.preview(file);
+        Map<PaymentGroup, List<B3IncomePreviewRow>> payments = preview.rows().stream()
+                .filter(row -> row.errors().isEmpty() && row.paymentDate() != null
+                        && row.quantity() != null && row.creditedAmount() != null)
+                .collect(Collectors.groupingBy(row -> paymentGroup(row, ticker(row.product()))));
         var rows = new ArrayList<B3IncomeReconciliationResponse.Row>();
         int identified = 0, blocked = 0, review = 0;
         for (var row : preview.rows()) {
@@ -65,9 +72,19 @@ public class B3IncomeReconciliationService {
                     // Igualdade de valores é apenas suspeita: não há ID do pagamento no extrato.
                     boolean suspected = incomes.findByPortfolioIdAndAssetIdOrderByBaseDateAscIdAsc(portfolioId, assetId)
                             .stream().anyMatch(existing -> samePayment(existing, row));
+                    var similarLines = payments.getOrDefault(paymentGroup(row, ticker), List.of()).stream()
+                            .filter(other -> other.excelRow() != row.excelRow()
+                                    && other.creditedAmount().subtract(row.creditedAmount()).abs()
+                                        .compareTo(new BigDecimal("0.01")) <= 0)
+                            .map(other -> Integer.toString(other.excelRow())).toList();
+                    if (!similarLines.isEmpty()) {
+                        suspected = true;
+                        messages.add("Possível duplicidade no arquivo com a(s) linha(s) "
+                                + String.join(", ", similarLines) + ". Confira esses pagamentos antes de importar.");
+                    }
                     status = suspected ? "POSSIBLE_DUPLICATE" : "READY";
                     messages.add(suspected
-                            ? "Possível duplicidade: pagamento semelhante já registrado. Exige conferência."
+                            ? "Pagamento semelhante encontrado no histórico ou no arquivo. Exige conferência."
                             : "Crédito registrado na B3; confirme o valor recebido antes de importar.");
                     if (!suspected) {
                         forecast = forecasts.classify(portfolioId, assetId, row.type(), row.paymentDate(),
@@ -95,6 +112,12 @@ public class B3IncomeReconciliationService {
                     List.copyOf(messages), forecast.expectedId(), forecast.expectedAmount()));
         }
         return new B3IncomeReconciliationResponse(portfolioId, rows.size(), identified, review, blocked, List.copyOf(rows));
+    }
+
+    private record PaymentGroup(String ticker, LocalDate date, String type, BigDecimal quantity) {}
+
+    private static PaymentGroup paymentGroup(B3IncomePreviewRow row, String ticker) {
+        return new PaymentGroup(ticker, row.paymentDate(), row.type(), row.quantity().stripTrailingZeros());
     }
 
     private static String ticker(String product) {

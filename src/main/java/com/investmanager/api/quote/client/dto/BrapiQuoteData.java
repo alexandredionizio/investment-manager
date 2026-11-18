@@ -7,6 +7,10 @@ public record BrapiQuoteData(
         String shortName,
         String currency,
         BigDecimal regularMarketPrice,
-        BigDecimal regularMarketChangePercent
+        BigDecimal regularMarketChangePercent,
+        String regularMarketTime
 ) {
+    public BrapiQuoteData(String shortName, String currency, BigDecimal price, BigDecimal change) {
+        this(shortName, currency, price, change, null);
+    }
 }

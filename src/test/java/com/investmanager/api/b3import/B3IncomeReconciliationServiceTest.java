@@ -71,4 +71,32 @@ class B3IncomeReconciliationServiceTest {
         assertEquals("POSSIBLE_DUPLICATE", service.reconcile(file, 10L, 99L).rows().get(0).status());
         verify(incomes, never()).save(any(Income.class));
     }
+
+    @Test
+    void flagsAllSimilarFilePaymentsBeforeCommitAndKeepsDistinctPaymentReady() {
+        when(portfolios.findByIdAndUserId(10L, 99L)).thenReturn(Optional.of(mock(Portfolio.class)));
+        Asset asset = mock(Asset.class);
+        when(asset.getId()).thenReturn(7L);
+        when(assets.findByNormalizedTicker("BBDC3")).thenReturn(List.of(asset));
+        when(forecasts.classify(any(), any(), any(), any(), any(), any(), any()))
+                .thenReturn(B3IncomeForecastMatcher.Match.none());
+        var first = row("BBDC3");
+        for (String credit : List.of("17.00", "17.01")) {
+            var similar = new B3IncomePreviewRow(3, first.paymentDate(), first.movement(), "BBDC3 - BRADESCO",
+                    first.institution(), first.type(), new BigDecimal("100.000"), first.unitPrice(),
+                    new BigDecimal(credit), List.of(), List.of());
+            var distinct = new B3IncomePreviewRow(4, first.paymentDate(), first.movement(), first.product(),
+                    first.institution(), first.type(), first.quantity(), first.unitPrice(),
+                    new BigDecimal("50.00"), List.of(), List.of());
+            when(previews.preview(file)).thenReturn(new B3IncomePreviewResponse("x.xlsx", 3, 3, 0,
+                    List.of(first, similar, distinct)));
+            var result = service.reconcile(file, 10L, 99L);
+            assertEquals(List.of("POSSIBLE_DUPLICATE", "POSSIBLE_DUPLICATE", "READY"),
+                    result.rows().stream().map(B3IncomeReconciliationResponse.Row::status).toList());
+            assertTrue(result.rows().get(0).messages().stream().anyMatch(m -> m.contains("linha(s) 3")));
+            assertTrue(result.rows().get(1).messages().stream().anyMatch(m -> m.contains("linha(s) 2")));
+        }
+        verify(incomes, never()).save(any());
+        verify(incomes, never()).saveAndFlush(any());
+    }
 }

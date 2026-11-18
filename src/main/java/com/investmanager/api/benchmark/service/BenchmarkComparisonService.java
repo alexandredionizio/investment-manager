@@ -120,7 +120,13 @@ public class BenchmarkComparisonService {
             // invent a benchmark baseline from a later closing price.
             if (effectiveStartDate.minusDays(BENCHMARK_LOOKBACK_DAYS)
                     .isBefore(LocalDate.now(clock).minusMonths(3))) {
-                ibovQuotes = List.of(); // benchmark unavailable, portfolio/CDI remain visible
+                // Keep the verified observations already returned. Without a price on or
+                // before the start date, prepareIbovQuotes will still return no series.
+                // Discarding known real quotes here can only lose information.
+                log.info("ibovBaselineUnavailable start={} earliestAvailable={} freeWindowBoundary={}",
+                        effectiveStartDate,
+                        ibovQuotes.stream().map(BenchmarkQuote::getDate).min(LocalDate::compareTo).orElse(null),
+                        LocalDate.now(clock).minusMonths(3));
             } else {
                 if (!ibovQuotes.isEmpty()) {
                     ibovQuotes = loadIbov(effectiveStartDate.minusDays(BENCHMARK_LOOKBACK_DAYS), effectiveEndDate);

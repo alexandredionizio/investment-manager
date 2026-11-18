@@ -1,0 +1,206 @@
+package com.investmanager.api.quote.service;
+
+import com.investmanager.api.quote.model.HistoricalQuote;
+import com.investmanager.api.valuation.ValuationUnavailableException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Set;
+import java.util.stream.Collectors;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipFile;
+
+/** Reads locally provided B3 yearly COTAHIST archives; no downloads, no synthetic quotations. */
+@Service
+public class CotahistArchiveService {
+    private static final Logger log = LoggerFactory.getLogger(CotahistArchiveService.class);
+    private static final DateTimeFormatter B3_DATE = DateTimeFormatter.BASIC_ISO_DATE;
+    // Official annual archives can exceed 800 MB uncompressed. Still bound decompression.
+    private static final long MAX_UNCOMPRESSED_BYTES = 1_500_000_000L;
+    private static final long MAX_RECORDS = 6_500_000L;
+    private final Path directory;
+    private final CotahistQuoteStore store;
+    // Cache only requested ticker/year, never the entire multi-million-row archive.
+    private final Map<SymbolYear, CachedQuotes> cached = new ConcurrentHashMap<>();
+
+    public CotahistArchiveService(String directory) { this(directory, null); }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public CotahistArchiveService(@Value("${investment.market-data.cotahist-directory:data/cotahist}") String directory,
+                                 CotahistQuoteStore store) {
+        this.store = store;
+        this.directory = Path.of(directory == null || directory.isBlank() ? "data/cotahist" : directory)
+                .toAbsolutePath().normalize();
+    }
+
+    public boolean coversRequiredYears(LocalDate from, LocalDate to) {
+        if (from == null || to == null || from.isAfter(to)) return false;
+        for (int year = from.getYear(); year <= to.getYear(); year++) {
+            if (!validArchive(year) && (store == null || !store.hasYear(year))) return false;
+        }
+        return true;
+    }
+
+    /** One decompression per year for the requested portfolio, shared by concurrent dashboard requests. */
+    public synchronized void prepare(Collection<String> tickers, LocalDate from, LocalDate to) {
+        if (from == null || to == null || from.isAfter(to)) return;
+        Set<String> symbols = tickers.stream().filter(t -> t != null && !t.isBlank())
+                .map(t -> t.trim().toUpperCase(Locale.ROOT)).collect(Collectors.toSet());
+        if (symbols.isEmpty()) return;
+        for (int year = from.getYear(); year <= to.getYear(); year++) {
+            Path path = archivePath(year);
+            try {
+                Long stamp = path == null ? null : Files.getLastModifiedTime(path).toMillis();
+                Long size = path == null ? null : Files.size(path);
+                int archiveYear = year;
+                Set<String> missing = symbols.stream().filter(symbol -> {
+                    CachedQuotes found = cached.get(new SymbolYear(symbol, archiveYear));
+                    return found == null || (stamp != null && (found.stamp() != stamp || found.size() != size));
+                }).collect(Collectors.toSet());
+                if (missing.isEmpty()) continue;
+                if (store != null) {
+                    store.find(missing, year, stamp, size).forEach((symbol, saved) -> {
+                        cached.put(new SymbolYear(symbol, archiveYear),
+                                new CachedQuotes(saved.stamp(), saved.size(), saved.prices()));
+                        missing.remove(symbol);
+                    });
+                }
+                if (missing.isEmpty() || path == null) continue;
+                var parsed = parse(path, year, missing);
+                if (store != null) store.save(year, stamp, size, parsed);
+                parsed.forEach((symbol, prices) -> cached.put(new SymbolYear(symbol, archiveYear),
+                        new CachedQuotes(stamp, size, prices)));
+            } catch (Exception invalid) {
+                for (String symbol : symbols) cached.remove(new SymbolYear(symbol, year));
+                log.warn("cotahistReadFailure year={} reason={}", year, invalid.toString());
+                throw new ValuationUnavailableException("Falha ao processar COTAHIST " + year
+                        + " para " + String.join(", ", new java.util.TreeSet<>(symbols))
+                        + "; consulte cotahistReadFailure no log do backend");
+            }
+        }
+    }
+
+    public synchronized List<HistoricalQuote> quotes(String ticker, LocalDate from, LocalDate to) {
+        if (from == null || to == null || from.isAfter(to) || ticker == null || ticker.isBlank()) return List.of();
+        String symbol = ticker.trim().toUpperCase(Locale.ROOT);
+        prepare(List.of(symbol), from, to);
+        var merged = new TreeMap<LocalDate, BigDecimal>();
+        for (int year = from.getYear(); year <= to.getYear(); year++) {
+            var found = cached.get(new SymbolYear(symbol, year));
+            if (found == null) return List.of();
+            found.prices().subMap(from, true, to, true).forEach(merged::put);
+        }
+        return merged.entrySet().stream().map(e -> new HistoricalQuote(e.getKey(), e.getValue())).toList();
+    }
+
+    private Path archivePath(int year) {
+        Path upper = directory.resolve("COTAHIST_A" + year + ".ZIP");
+        if (Files.isRegularFile(upper)) return upper;
+        Path lower = directory.resolve("COTAHIST_A" + year + ".zip");
+        return Files.isRegularFile(lower) ? lower : null;
+    }
+
+    private boolean validArchive(int year) {
+        Path path = archivePath(year);
+        if (path == null) return false;
+        try (var zip = new ZipFile(path.toFile())) {
+            return findEntry(zip, year) != null;
+        } catch (Exception invalid) {
+            return false;
+        }
+    }
+
+    private ZipEntry findEntry(ZipFile zip, int year) {
+        var entries = zip.entries();
+        while (entries.hasMoreElements()) {
+            var entry = entries.nextElement();
+            String filename = entry.getName().replace('\\', '/');
+            filename = filename.substring(filename.lastIndexOf('/') + 1);
+            if (!entry.isDirectory() && filename.toUpperCase(Locale.ROOT)
+                    .matches("COTAHIST[_\\.]A?" + year + "\\.TXT")) {
+                if (entry.getSize() < 0 || entry.getSize() > MAX_UNCOMPRESSED_BYTES) return null;
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    Map<String, TreeMap<LocalDate, BigDecimal>> parse(Path path, int year, Set<String> symbols) throws Exception {
+        var result = new HashMap<String, TreeMap<LocalDate, BigDecimal>>();
+        symbols.forEach(symbol -> result.put(symbol, new TreeMap<>()));
+        try (var zip = new ZipFile(path.toFile())) {
+            ZipEntry txt = findEntry(zip, year);
+            if (txt == null) throw new IllegalArgumentException("COTAHIST ausente ou fora do limite");
+            try (var reader = new BufferedReader(new InputStreamReader(zip.getInputStream(txt), StandardCharsets.ISO_8859_1))) {
+                String line;
+                boolean header = false, trailer = false;
+                long count = 0, bytes = 0, malformedOtherSymbols = 0;
+                while ((line = reader.readLine()) != null) {
+                    bytes += line.length() + 1L;
+                    if (++count > MAX_RECORDS || bytes > MAX_UNCOMPRESSED_BYTES)
+                        throw new IllegalArgumentException("COTAHIST acima do limite seguro");
+                    // A corrupted/unusual quotation for another instrument must not
+                    // invalidate millions of valid quotations for the requested ticker.
+                    // Keep strict validation for header/trailer and for the target ticker.
+                    if (line.startsWith("00")) {
+                        if (line.length() != 245) throw new IllegalArgumentException("Header fora do layout B3");
+                        header = true;
+                        continue;
+                    }
+                    if (line.startsWith("99")) {
+                        if (line.length() != 245) throw new IllegalArgumentException("Trailer fora do layout B3");
+                        trailer = true;
+                        break;
+                    }
+                    if (!line.startsWith("01") || line.length() < 24) {
+                        malformedOtherSymbols++;
+                        continue;
+                    }
+                    String symbol = line.substring(12, 24).trim().toUpperCase(Locale.ROOT);
+                    var prices = result.get(symbol);
+                    if (prices == null) {
+                        if (line.length() != 245) malformedOtherSymbols++;
+                        continue;
+                    }
+                    if (line.length() != 245)
+                        throw new IllegalArgumentException("Registro fora do layout B3 para " + symbol);
+                    if (!"010".equals(line.substring(24, 27))) continue;
+                    LocalDate date = LocalDate.parse(line.substring(2, 10), B3_DATE);
+                    if (date.getYear() != year) throw new IllegalArgumentException("Ano incorreto");
+                    int factor = Integer.parseInt(line.substring(210, 217));
+                    if (factor <= 0) throw new IllegalArgumentException("Fator de cotação inválido");
+                    BigDecimal price = new BigDecimal(line.substring(108, 121))
+                            .movePointLeft(2).divide(BigDecimal.valueOf(factor));
+                    if (price.signum() <= 0) continue;
+                    BigDecimal old = prices.putIfAbsent(date, price);
+                    if (old != null && old.compareTo(price) != 0)
+                        throw new IllegalArgumentException("Cotação conflitante");
+                }
+                if (!header || !trailer) throw new IllegalArgumentException("COTAHIST incompleto");
+                if (malformedOtherSymbols > 0)
+                    log.warn("cotahistIgnoredOtherSymbolRecords year={} count={}", year, malformedOtherSymbols);
+            }
+        }
+        return result;
+    }
+
+    private record SymbolYear(String symbol, int year) {}
+    private record CachedQuotes(long stamp, long size, TreeMap<LocalDate, BigDecimal> prices) {}
+}

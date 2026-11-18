@@ -19,8 +19,22 @@ public class User {
     @Column(nullable = false, unique = true, length = 150)
     private String email;
 
-    @Column(nullable = false, length = 255)
+    @Column(length = 255)
     private String password;
+
+    @Column(name = "email_verified", nullable = false)
+    private boolean emailVerified = true;
+    @Column(name = "auth_version", nullable = false)
+    private long authVersion;
+    @Column(name = "google_subject")
+    private String googleSubject;
+
+    public boolean isEmailVerified() { return emailVerified; }
+    public void setEmailVerified(boolean value) { emailVerified = value; }
+    public long getAuthVersion() { return authVersion; }
+    public void changePassword(String hash) { password = hash; authVersion++; }
+    public String getGoogleSubject() { return googleSubject; }
+    public void setGoogleSubject(String value) { googleSubject = value; }
 
     @Generated
     @Column(name = "created_at",

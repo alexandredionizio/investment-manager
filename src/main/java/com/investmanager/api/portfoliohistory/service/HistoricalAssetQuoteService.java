@@ -28,6 +28,7 @@ public class HistoricalAssetQuoteService {
     private final TreasuryHistoricalCsvProvider treasury;
     private final IncomeRepository incomes;
     private final CryptoHistoricalQuoteProvider cryptos;
+    private final HistoricalPositionCalculator historicalPositions = new HistoricalPositionCalculator();
 
     public HistoricalAssetQuoteService(HistoricalQuoteService stocks, ValuationContractService contracts,
             FixedIncomeCalculator fixed, TreasuryHistoricalCsvProvider treasury, IncomeRepository incomes) {
@@ -55,6 +56,13 @@ public class HistoricalAssetQuoteService {
         }
     }
 
+    public void prepare(java.util.Collection<Asset> assets, LocalDate from, LocalDate to) {
+        stocks.prepareHistoricalQuotes(assets.stream()
+                .filter(asset -> asset.getType() == AssetType.STOCK || asset.getType() == AssetType.FII
+                        || asset.getType() == AssetType.ETF)
+                .map(Asset::getTicker).toList(), from, to);
+    }
+
     private List<HistoricalQuote> quotesInternal(Long portfolioId, Asset asset, List<Transaction> transactions,
             LocalDate from, LocalDate to, PortfolioHistoryGranularity granularity) {
         if (asset.getType() == AssetType.CRYPTO) {
@@ -63,8 +71,13 @@ public class HistoricalAssetQuoteService {
             if (cryptos == null) throw new ValuationUnavailableException("Provedor histórico de criptomoedas indisponível");
             return cryptos.quotes(currency, from, to);
         }
-        if (asset.getType() != AssetType.FIXED_INCOME && asset.getType() != AssetType.TREASURE)
-            return stocks.getHistoricalQuotes(asset.getTicker(), from, to, granularity);
+        if (asset.getType() != AssetType.FIXED_INCOME && asset.getType() != AssetType.TREASURE) {
+            LocalDate requiredEnd = historicalPositions.lastRequiredQuoteDate(transactions, to);
+            // A fully sold instrument needs no market refresh after its final sale.
+            // Future purchases must not extend a historical request.
+            if (requiredEnd.isBefore(from)) return List.of();
+            return stocks.getHistoricalQuotes(asset.getTicker(), from, requiredEnd, granularity);
+        }
         ValuationTerms terms = contracts.find(portfolioId, asset.getId());
         if (terms == null || terms.treasury() != (asset.getType() == AssetType.TREASURE))
             throw new ValuationUnavailableException("Informe os dados contratuais do título para avaliar o histórico");

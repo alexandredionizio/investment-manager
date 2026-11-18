@@ -59,9 +59,9 @@ class AssetValuationIntegrationTest {
     private ValueOperations<String,String> cache;
     private Portfolio portfolio;
     private String token;
-    private final LocalDate first = LocalDate.of(2026,9,1);
+    private final LocalDate first = LocalDate.now(ZoneId.of("America/Sao_Paulo")).with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(2);
     private final JsonMapper json = JsonMapper.builder().build();
-    private static final String PERIOD = "?period=CUSTOM&startDate=2026-09-01&endDate=2026-09-02";
+    private final String PERIOD = "?period=CUSTOM&startDate="+first+"&endDate="+first.plusDays(1);
 
     @BeforeEach void setup() {
         // Only the isolated Testcontainers database; never the user's database.
@@ -72,7 +72,7 @@ class AssetValuationIntegrationTest {
         cache = mock(ValueOperations.class);
         when(redis.opsForValue()).thenReturn(cache);
         when(provider.getQuote(anyString())).thenAnswer(inv -> quote(inv.getArgument(0), "BRL", "10"));
-        when(provider.getHistoricalQuotes(anyString(), any(LocalDate.class), any(LocalDate.class), eq("1d")))
+        when(provider.getHistoricalQuotes(anyString(), eq("3mo"), eq("1d")))
                 .thenAnswer(inv -> historical(inv.getArgument(0)));
     }
 
@@ -93,11 +93,15 @@ class AssetValuationIntegrationTest {
             assertThat(get(base()+"/returns"+PERIOD,200).get("totalReturn").decimalValue()).isEqualByComparingTo("0");
             assertThat(get(base()+"/benchmark-comparison"+PERIOD,200).size()).isGreaterThan(0);
         } else {
-            for (String path : List.of("/api/v1/quotes/TEST11", base()+"/positions/market",
-                    base()+"/history"+PERIOD, base()+"/returns"+PERIOD, base()+"/benchmark-comparison"+PERIOD)) {
+            for (String path : List.of("/api/v1/quotes/TEST11", base()+"/positions/market")) {
                 JsonNode error = get(path,404);
                 assertThat(error.get("error").asText()).isEqualTo("Cotação não suportada");
                 assertThat(error.get("message").asText()).contains(type.name());
+            }
+            for (String suffix : List.of("/history", "/returns", "/benchmark-comparison")) {
+                JsonNode error = get(base()+suffix+PERIOD,422);
+                assertThat(error.get("error").asText()).isEqualTo("Avaliação histórica indisponível");
+                assertThat(error.get("message").asText()).contains(type == AssetType.CRYPTO ? "TEST11" : "contratuais");
             }
             verifyNoInteractions(provider, cache, cdi, ibov);
         }
@@ -105,12 +109,12 @@ class AssetValuationIntegrationTest {
 
     @Test void mixedPortfolioNeverReturnsPartialValuationAsWholePortfolio() throws Exception {
         buy(asset("TEST11", AssetType.STOCK, "B3"),first);
-        buy(asset("BTC", AssetType.CRYPTO, "BINANCE"),first);
+        buy(asset("UNSUPPORTED", AssetType.CRYPTO, "BINANCE"),first);
         for (String suffix : List.of("/positions/market", "/history"+PERIOD, "/returns"+PERIOD, "/benchmark-comparison"+PERIOD)) {
-            assertThat(get(base()+suffix,404).get("message").asText()).contains("BTC");
+            assertThat(get(base()+suffix,suffix.startsWith("/positions/") ? 404 : 422).get("message").asText()).contains("UNSUPPORTED");
         }
-        verify(provider,never()).getQuote("BTC");
-        verify(provider,never()).getHistoricalQuotes(eq("BTC"),any(LocalDate.class),any(LocalDate.class),anyString());
+        verify(provider,never()).getQuote("UNSUPPORTED");
+        verify(provider,never()).getHistoricalQuotes(eq("UNSUPPORTED"),anyString(),anyString());
     }
 
     @ParameterizedTest @NullAndEmptySource @ValueSource(strings={"NASDAQ"})
@@ -122,13 +126,13 @@ class AssetValuationIntegrationTest {
 
     @Test void unsupportedAssetOutsideRequestedPeriodDoesNotInvalidateSupportedHistory() throws Exception {
         buy(asset("TEST11",AssetType.STOCK,"B3"),first);
-        Asset crypto = asset("BTC",AssetType.CRYPTO,"BINANCE");
+        Asset crypto = asset("UNSUPPORTED",AssetType.CRYPTO,"BINANCE");
         buy(crypto,first.minusDays(3));
         transactions.save(new Transaction(portfolio,crypto,TransactionType.SELL,BigDecimal.TEN,BigDecimal.TEN,first.minusDays(2)));
         buy(crypto,first.plusDays(10));
         assertThat(get(base()+"/history"+PERIOD,200).get("points").size()).isEqualTo(2);
         assertThat(get(base()+"/returns"+PERIOD,200).get("totalReturn").decimalValue()).isEqualByComparingTo("0");
-        verify(provider,never()).getHistoricalQuotes(eq("BTC"),any(LocalDate.class),any(LocalDate.class),anyString());
+        verify(provider,never()).getHistoricalQuotes(eq("UNSUPPORTED"),anyString(),anyString());
     }
 
     @Test void missingSupportedQuoteIs404ButTechnicalFailureRemains500() throws Exception {
@@ -139,7 +143,7 @@ class AssetValuationIntegrationTest {
         get(base()+"/positions/market",500);
         doReturn(quote("TEST11","USD","10")).when(provider).getQuote("TEST11");
         get(base()+"/positions/market",500);
-        when(provider.getHistoricalQuotes(eq("TEST11"),any(LocalDate.class),any(LocalDate.class),eq("1d")))
+        when(provider.getHistoricalQuotes(eq("TEST11"),eq("3mo"),eq("1d")))
                 .thenThrow(new ResourceAccessException("history timeout"));
         get(base()+"/returns"+PERIOD,500);
     }

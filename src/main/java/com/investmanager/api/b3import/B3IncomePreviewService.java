@@ -66,8 +66,10 @@ public class B3IncomePreviewService {
                 if (product.isEmpty()) errors.add("Produto obrigatório.");
                 if (institution.isEmpty()) warnings.add("Instituição não informada.");
                 BigDecimal quantity = amount(row.getCell(5), "Quantidade", errors);
-                BigDecimal unit = amount(row.getCell(6), "Preço unitário", errors);
+                BigDecimal unit = amount(row.getCell(6), "Preço unitário", errors, true);
                 BigDecimal credited = amount(row.getCell(7), "Valor da Operação", errors);
+                if (unit != null && unit.signum() == 0)
+                    warnings.add("Preço unitário informado como zero no extrato; confira o valor total creditado, que será preservado na importação.");
                 if (quantity != null && unit != null && credited != null &&
                         quantity.multiply(unit).subtract(credited).abs().compareTo(new BigDecimal("0.02")) > 0)
                     warnings.add("Valor creditado difere de quantidade × preço: conferir tributos, arredondamentos e extrato.");
@@ -123,6 +125,10 @@ public class B3IncomePreviewService {
     }
 
     private static BigDecimal amount(Cell cell, String field, List<String> errors) {
+        return amount(cell, field, errors, false);
+    }
+
+    private static BigDecimal amount(Cell cell, String field, List<String> errors, boolean allowZero) {
         if (cell == null || cell.getCellType() == CellType.BLANK || cell.getCellType() == CellType.FORMULA) {
             errors.add(field + " ausente ou contém fórmula."); return null;
         }
@@ -134,10 +140,10 @@ public class B3IncomePreviewService {
                 if (!val.matches("[0-9]+(?:\\.[0-9]{3})*(?:,[0-9]+)?")) throw new NumberFormatException();
                 number = new BigDecimal(val.replace(".", "").replace(',', '.'));
             }
-            if (number.signum() <= 0) throw new NumberFormatException();
+            if (number.signum() < 0 || (!allowZero && number.signum() == 0)) throw new NumberFormatException();
             return number;
         } catch (NumberFormatException exception) {
-            errors.add(field + " precisa ser um número positivo."); return null;
+            errors.add(field + (allowZero ? " precisa ser um número não negativo." : " precisa ser um número positivo.")); return null;
         }
     }
 }

@@ -27,16 +27,20 @@ public class AuthService {
 
     public LoginResponse login(LoginRequest request) {
 
-        User user = userRepository
-                .findByEmail(request.email())
-                .orElseThrow(InvalidCredentialsException::new);
+        User user = userRepository.findByNormalizedEmail(request.email().trim().toLowerCase(java.util.Locale.ROOT)).orElse(null);
+        // Keep a BCrypt comparison on unknown accounts as well.
+        String hash = user == null || user.getPassword() == null
+                ? "$2a$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy" : user.getPassword();
 
         if (!passwordEncoder.matches(
                 request.password(),
-                user.getPassword())) {
+                hash) || user == null || user.getPassword() == null) {
 
             throw new InvalidCredentialsException();
         }
+
+        if (!user.isEmailVerified()) throw new com.investmanager.api.auth.lifecycle.AccountException(
+                403, "Confirme seu e-mail antes de entrar. Você pode solicitar um novo link de confirmação.");
 
         String token = jwtService.generateToken(user);
 

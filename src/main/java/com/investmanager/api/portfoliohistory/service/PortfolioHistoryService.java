@@ -1,6 +1,8 @@
 package com.investmanager.api.portfoliohistory.service;
 
 import com.investmanager.api.asset.Asset;
+import com.investmanager.api.income.Income;
+import com.investmanager.api.income.repository.IncomeRepository;
 import com.investmanager.api.portfoliohistory.returnrate.HistoricalQuoteUnavailableException;
 import com.investmanager.api.portfolio.exception.PortfolioNotFoundException;
 import com.investmanager.api.portfolio.repository.PortfolioRepository;
@@ -28,6 +30,7 @@ public class PortfolioHistoryService {
 
     private final PortfolioRepository portfolioRepository;
     private final TransactionRepository transactionRepository;
+    private final IncomeRepository incomeRepository;
     private final HistoricalQuoteService historicalQuoteService;
     private final HistoricalAssetQuoteService historicalAssetQuoteService;
     private final PortfolioHistoryGranularityResolver granularityResolver;
@@ -46,7 +49,22 @@ public class PortfolioHistoryService {
             HistoricalPositionCalculator positionCalculator,
             HistoricalQuoteResolver quoteResolver) {
         this(portfolioRepository, transactionRepository, historicalQuoteService,
-                granularityResolver, dateRangeResolver, dateGenerator, positionCalculator, quoteResolver, null);
+                granularityResolver, dateRangeResolver, dateGenerator, positionCalculator, quoteResolver, null, null);
+    }
+
+    public PortfolioHistoryService(
+            PortfolioRepository portfolioRepository,
+            TransactionRepository transactionRepository,
+            HistoricalQuoteService historicalQuoteService,
+            PortfolioHistoryGranularityResolver granularityResolver,
+            PortfolioHistoryDateRangeResolver dateRangeResolver,
+            PortfolioHistoryDateGenerator dateGenerator,
+            HistoricalPositionCalculator positionCalculator,
+            HistoricalQuoteResolver quoteResolver,
+            HistoricalAssetQuoteService historicalAssetQuoteService) {
+        this(portfolioRepository, transactionRepository, historicalQuoteService,
+                granularityResolver, dateRangeResolver, dateGenerator, positionCalculator,
+                quoteResolver, historicalAssetQuoteService, null);
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -59,9 +77,11 @@ public class PortfolioHistoryService {
             PortfolioHistoryDateGenerator dateGenerator,
             HistoricalPositionCalculator positionCalculator,
             HistoricalQuoteResolver quoteResolver,
-            HistoricalAssetQuoteService historicalAssetQuoteService) {
+            HistoricalAssetQuoteService historicalAssetQuoteService,
+            IncomeRepository incomeRepository) {
 
         this.portfolioRepository = portfolioRepository;
+        this.incomeRepository = incomeRepository;
         this.transactionRepository = transactionRepository;
         this.historicalQuoteService = historicalQuoteService;
         this.historicalAssetQuoteService = historicalAssetQuoteService;
@@ -96,13 +116,18 @@ public class PortfolioHistoryService {
                         ? null
                         : transactions.getFirst().getTransactionDate();
 
+        // Sem valor financeiro presumido: a referência histórica mais antiga vem dos
+        // eventos efetivamente persistidos (transações e proventos).
+        List<Income> incomes = incomeRepository == null ? List.of()
+                : incomeRepository.findByPortfolioIdAndPortfolioUserIdOrderByPaymentDateAscIdAsc(portfolioId, userId);
+        LocalDate firstActivityDate = PortfolioActivityStartDate.earliest(transactions, incomes);
         PortfolioHistoryDateRange dateRange =
                 dateRangeResolver.resolve(
                         period,
                         endDate,
                         customStartDate,
                         customEndDate,
-                        firstTransactionDate
+                        firstActivityDate
                 );
 
         PortfolioHistoryGranularity granularity =
@@ -148,6 +173,7 @@ public class PortfolioHistoryService {
                         granularity
                 );
 
+        quotesByAsset.replaceAll((asset, quotes) -> quoteResolver.index(quotes));
         LocalDate confirmedEnd = HistoricalAvailability.completeThrough(
                 effectiveRange.endDate(), quotesByAsset);
         List<PortfolioHistoryPoint> points =
@@ -183,11 +209,14 @@ public class PortfolioHistoryService {
                                 QUOTE_LOOKBACK_DAYS
                         );
 
-        return transactionsByAsset
-                .keySet()
-                .stream()
+        var requiredAssets = transactionsByAsset.keySet().stream()
                 .filter(asset -> positionCalculator.requiresQuotes(
-                        transactionsByAsset.get(asset), dateRange.startDate(), dateRange.endDate()))
+                        transactionsByAsset.get(asset), dateRange.startDate(), dateRange.endDate())).toList();
+        if (historicalAssetQuoteService != null)
+            historicalAssetQuoteService.prepare(requiredAssets, quoteStartDate, dateRange.endDate());
+
+        return requiredAssets
+                .stream()
                 .collect(
                         Collectors.toMap(
                                 asset -> asset,

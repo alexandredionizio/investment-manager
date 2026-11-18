@@ -26,6 +26,11 @@ import java.util.Map;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+    @ExceptionHandler(com.investmanager.api.auth.lifecycle.AccountException.class)
+    public org.springframework.http.ResponseEntity<ErrorResponse> handleAccount(com.investmanager.api.auth.lifecycle.AccountException error) {
+        return org.springframework.http.ResponseEntity.status(error.status())
+                .body(new ErrorResponse(error.status(), "Autenticação", error.getMessage()));
+    }
     @ExceptionHandler(com.investmanager.api.asset.discovery.InstrumentException.class)
     public org.springframework.http.ResponseEntity<ErrorResponse> handleInstrument(com.investmanager.api.asset.discovery.InstrumentException exception) {
         return org.springframework.http.ResponseEntity.status(exception.status()).body(new ErrorResponse(exception.status(), exception.code(), exception.getMessage()));

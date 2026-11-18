@@ -51,14 +51,16 @@ class SecurityErrorDispatchIntegrationTest {
     @LocalServerPort int port;
     @Autowired ObjectMapper mapper;
     @MockitoBean BenchmarkComparisonService comparison;
+    @Autowired com.investmanager.api.user.repository.UserRepository users;
+    @Autowired org.springframework.security.crypto.password.PasswordEncoder encoder;
     private final HttpClient client = HttpClient.newHttpClient();
     private String token;
 
     @BeforeEach
     void loginThroughRealEndpoint() throws Exception {
         String credentials = "\"email\":\"dispatch-" + UUID.randomUUID() + "@example.test\",\"password\":\"test-password-123\"";
-        var created = post("/api/v1/users", "{\"name\":\"Dispatch test\"," + credentials + "}");
-        assertThat(created.statusCode()).isEqualTo(201);
+        String email = mapper.readTree("{"+credentials+"}").path("email").asString();
+        users.saveAndFlush(new com.investmanager.api.user.entity.User("Dispatch test", email, encoder.encode("test-password-123")));
         var login = post("/api/v1/auth/login", "{" + credentials + "}");
         assertThat(login.statusCode()).isEqualTo(200);
         token = mapper.readTree(login.body()).path("token").asString();

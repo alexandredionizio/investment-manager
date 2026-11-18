@@ -14,16 +14,29 @@ public class PortfolioCumulativeReturnCalculator {
             return BigDecimal.ZERO;
         }
 
-        BigDecimal accumulatedFactor = BigDecimal.ONE;
-
+        var accumulator = new Accumulator();
         for (BigDecimal dailyReturn : dailyReturns) {
-            accumulatedFactor = accumulatedFactor.multiply(
-                    BigDecimal.ONE.add(dailyReturn)
-            );
+            accumulator.add(dailyReturn);
+        }
+        return accumulator.value();
+    }
+
+    /** Request-local running product; never round the factor between days. */
+    public static final class Accumulator {
+        private BigDecimal factor = BigDecimal.ONE;
+        private BigDecimal roundedValue = BigDecimal.ZERO.setScale(SCALE);
+
+        public void add(BigDecimal dailyReturn) {
+            if (dailyReturn.signum() == 0 || factor.signum() == 0) return;
+            // Removing decimal padding changes representation, never precision.
+            factor = factor.multiply(BigDecimal.ONE.add(dailyReturn).stripTrailingZeros());
+            roundedValue = null;
         }
 
-        return accumulatedFactor
-                .subtract(BigDecimal.ONE)
-                .setScale(SCALE, RoundingMode.HALF_UP);
+        public BigDecimal value() {
+            if (roundedValue == null)
+                roundedValue = factor.subtract(BigDecimal.ONE).setScale(SCALE, RoundingMode.HALF_UP);
+            return roundedValue;
+        }
     }
 }

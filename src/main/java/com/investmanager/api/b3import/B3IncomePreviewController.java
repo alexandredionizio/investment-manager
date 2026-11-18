@@ -47,4 +47,12 @@ public class B3IncomePreviewController {
         }
         return commits.commit(file, portfolioId, Long.valueOf(authentication.getName()), request);
     }
+
+    @ExceptionHandler(org.springframework.web.server.ResponseStatusException.class)
+    public ResponseEntity<com.investmanager.api.shared.exception.ErrorResponse> rejected(
+            org.springframework.web.server.ResponseStatusException exception) {
+        return ResponseEntity.status(exception.getStatusCode()).body(
+                new com.investmanager.api.shared.exception.ErrorResponse(exception.getStatusCode().value(),
+                        "Importação de proventos não concluída", exception.getReason()));
+    }
 }

@@ -16,9 +16,11 @@ import java.io.IOException;
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtService jwtService;
+    private final com.investmanager.api.user.repository.UserRepository users;
 
-    public JwtAuthenticationFilter(JwtService jwtService) {
+    public JwtAuthenticationFilter(JwtService jwtService, com.investmanager.api.user.repository.UserRepository users) {
         this.jwtService = jwtService;
+        this.users = users;
     }
 
     @Override
@@ -45,6 +47,14 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
             String subject =
                     jwtService.extractSubject(token);
+
+            com.investmanager.api.user.entity.User user = null;
+            try { user = users.findById(Long.parseLong(subject)).orElse(null); }
+            catch (NumberFormatException invalid) { /* Invalid subject is not an authenticated user. */ }
+            if (user == null || !jwtService.isTokenValidForUser(token, user)) {
+                filterChain.doFilter(request, response);
+                return;
+            }
 
             UsernamePasswordAuthenticationToken authentication =
                     new UsernamePasswordAuthenticationToken(

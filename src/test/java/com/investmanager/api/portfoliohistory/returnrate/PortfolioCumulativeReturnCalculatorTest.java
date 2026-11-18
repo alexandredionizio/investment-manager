@@ -13,6 +13,26 @@ class PortfolioCumulativeReturnCalculatorTest {
             new PortfolioCumulativeReturnCalculator();
 
     @Test
+    void runningProductPreservesEveryPreviouslyCalculatedPrefixWithoutIntermediateRounding() {
+        var accumulated = new PortfolioCumulativeReturnCalculator.Accumulator();
+        var history = new java.util.ArrayList<BigDecimal>();
+        for (int day = 0; day < 400; day++) {
+            BigDecimal rate = new BigDecimal(day % 7 == 0 ? "0.0000000000"
+                    : day % 3 == 0 ? "-0.0076543210" : "0.0123456789");
+            history.add(rate);
+            accumulated.add(rate);
+            BigDecimal original = history.stream().map(BigDecimal.ONE::add)
+                    .reduce(BigDecimal.ONE, BigDecimal::multiply)
+                    .subtract(BigDecimal.ONE).setScale(10, java.math.RoundingMode.HALF_UP);
+            assertEquals(original, accumulated.value(), "day " + day);
+        }
+        accumulated.add(new BigDecimal("-1"));
+        assertEquals(new BigDecimal("-1.0000000000"), accumulated.value());
+        accumulated.add(new BigDecimal("0.5000000000"));
+        assertEquals(new BigDecimal("-1.0000000000"), accumulated.value());
+    }
+
+    @Test
     void shouldReturnZeroWhenThereAreNoReturns() {
         BigDecimal result = calculator.calculate(List.of());
 

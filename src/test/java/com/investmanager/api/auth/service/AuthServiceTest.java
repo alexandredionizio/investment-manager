@@ -48,7 +48,7 @@ class AuthServiceTest {
                 "senhaCodificada"
         );
 
-        when(userRepository.findByEmail(request.email()))
+        when(userRepository.findByNormalizedEmail(request.email()))
                 .thenReturn(Optional.of(user));
 
         when(passwordEncoder.matches(
@@ -74,7 +74,7 @@ class AuthServiceTest {
                 "MinhaSenha123"
         );
 
-        when(userRepository.findByEmail(request.email()))
+        when(userRepository.findByNormalizedEmail(request.email()))
                 .thenReturn(Optional.empty());
 
         InvalidCredentialsException exception = assertThrows(
@@ -87,7 +87,7 @@ class AuthServiceTest {
                 exception.getMessage()
         );
 
-        verifyNoInteractions(passwordEncoder);
+        verify(passwordEncoder).matches(eq(request.password()), anyString());
         verifyNoInteractions(jwtService);
     }
 
@@ -105,7 +105,7 @@ class AuthServiceTest {
                 "senhaCodificada"
         );
 
-        when(userRepository.findByEmail(request.email()))
+        when(userRepository.findByNormalizedEmail(request.email()))
                 .thenReturn(Optional.of(user));
 
         when(passwordEncoder.matches(

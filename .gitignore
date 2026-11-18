@@ -51,3 +51,6 @@ build/
 # Dados locais
 postgres_data/
 redis_data/
+
+# Histórico B3 local (não versionar)
+/data/cotahist/

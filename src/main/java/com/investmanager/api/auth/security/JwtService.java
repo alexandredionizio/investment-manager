@@ -39,6 +39,7 @@ public class JwtService {
 
     return Jwts.builder()
             .subject(user.getId().toString())
+            .claim("ver", user.getAuthVersion())
             .issuedAt(now)
             .expiration(expirationDate)
             .signWith(getSigningKey())
@@ -62,5 +63,14 @@ public class JwtService {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    public boolean isTokenValidForUser(String token, User user) {
+        try {
+            var claims = Jwts.parser().verifyWith(getSigningKey()).build().parseSignedClaims(token).getPayload();
+            Number version = claims.get("ver", Number.class);
+            return user.isEmailVerified() && user.getId().toString().equals(claims.getSubject())
+                    && user.getAuthVersion() == (version == null ? 0 : version.longValue());
+        } catch (RuntimeException invalid) { return false; }
     }
 }

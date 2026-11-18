@@ -1,8 +1,6 @@
 package com.investmanager.api.user.controller;
 
 import com.investmanager.api.user.dto.UserCreateRequest;
-import com.investmanager.api.user.dto.UserResponse;
-import com.investmanager.api.user.service.UserService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
@@ -20,38 +18,41 @@ import org.springframework.web.bind.annotation.*;
 )
 public class UserController {
 
-    private final UserService userService;
+    private final com.investmanager.api.auth.lifecycle.AccountService accounts;
+    private final com.investmanager.api.auth.lifecycle.AuthRateLimiter limiter;
 
-    public UserController(UserService userService) {
-        this.userService = userService;
+    public UserController(com.investmanager.api.auth.lifecycle.AccountService accounts, com.investmanager.api.auth.lifecycle.AuthRateLimiter limiter) {
+        this.accounts=accounts; this.limiter=limiter;
     }
 
     @Operation(
             summary = "Create user",
-            description = "Creates a new user account"
+            description = "Starts email registration; activation is required before password login"
     )
     @ApiResponses({
             @ApiResponse(
-                    responseCode = "201",
-                    description = "User created successfully"
+                    responseCode = "202",
+                    description = "Registration request accepted with a generic response"
             ),
             @ApiResponse(
                     responseCode = "400",
                     description = "Invalid request data"
             ),
             @ApiResponse(
-                    responseCode = "409",
-                    description = "Email already registered"
+                    responseCode = "503",
+                    description = "Email delivery unavailable"
             )
     })
     @PostMapping
-    public ResponseEntity<UserResponse> create(
-            @RequestBody @Valid UserCreateRequest request) {
+    public ResponseEntity<com.investmanager.api.auth.lifecycle.AccountRequests.Message> create(
+            @RequestBody @Valid UserCreateRequest request, jakarta.servlet.http.HttpServletRequest servletRequest) {
 
-        UserResponse response = userService.create(request);
+        limiter.check("register",servletRequest.getRemoteAddr(),request.email());
+        String message=accounts.register(new com.investmanager.api.auth.lifecycle.AccountRequests.Register(
+                request.name(),request.email(),request.password(),request.password()));
 
         return ResponseEntity
-                .status(HttpStatus.CREATED)
-                .body(response);
+                .status(HttpStatus.ACCEPTED)
+                .body(new com.investmanager.api.auth.lifecycle.AccountRequests.Message(message));
     }
 }

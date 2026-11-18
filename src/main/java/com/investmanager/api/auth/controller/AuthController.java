@@ -20,9 +20,11 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
 
     private final AuthService authService;
+    private final com.investmanager.api.auth.lifecycle.AuthRateLimiter limiter;
 
-    public AuthController(AuthService authService) {
+    public AuthController(AuthService authService, com.investmanager.api.auth.lifecycle.AuthRateLimiter limiter) {
         this.authService = authService;
+        this.limiter = limiter;
     }
 
     @Operation(
@@ -46,7 +48,9 @@ public class AuthController {
 
     @PostMapping("/login")
     public ResponseEntity<LoginResponse> login(
-            @Valid @RequestBody LoginRequest request) {
+            @Valid @RequestBody LoginRequest request, jakarta.servlet.http.HttpServletRequest servletRequest) {
+
+        limiter.check("login", servletRequest.getRemoteAddr(), request.email());
 
         LoginResponse response = authService.login(request);
 

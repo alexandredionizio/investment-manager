@@ -75,8 +75,20 @@ public class BenchmarkHistorySynchronizer {
                 LocalDate windowEnd = to;
                 if (published.keySet().stream().anyMatch(d -> d.isAfter(windowEnd)))
                     throw invalid("invalid_benchmark_date");
-                if (!published.keySet().containsAll(existing.keySet()))
-                    throw invalid("incomplete_benchmark_coverage");
+                if (!published.keySet().containsAll(existing.keySet())) {
+                    // Index providers sometimes return only a truncated recent window.
+                    // Previously validated persisted IBOV quotes remain authoritative;
+                    // never discard them or overwrite conflicting observations.
+                    if (type != BenchmarkType.IBOV)
+                        throw invalid("incomplete_benchmark_coverage");
+                    var merged = new TreeMap<LocalDate, BenchmarkQuote>(existing);
+                    for (var observation : published.values()) {
+                        var previous = merged.putIfAbsent(observation.getDate(), observation);
+                        // Existing confirmed values win when provider revises history.
+                        // A mismatch is never written over an existing quotation.
+                    }
+                    published = merged;
+                }
             }
             // Validate the entire response before opening the short write transaction.
             var additions = published.values().stream().filter(q -> !existing.containsKey(q.getDate())).toList();

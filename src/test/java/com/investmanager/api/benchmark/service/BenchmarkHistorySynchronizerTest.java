@@ -80,9 +80,32 @@ class BenchmarkHistorySynchronizerTest {
     @ParameterizedTest @EnumSource(BenchmarkType.class)
     void rejectsTruncatedProviderHistoryAndPreservesDatabase(BenchmarkType type) {
         f.put(q(type,"2026-09-01","10")); f.put(q(type,"2026-09-03","12"));
-        assertThatThrownBy(()->load(type,"2026-09-01","2026-09-03",List.of(q(type,"2026-09-02","11"))))
-                .isInstanceOf(ExternalIntegrationException.class);
-        assertThat(f.rows).hasSize(2); verifyNoInteractions(f.writer); assertThat(f.cached).isEmpty();
+        if (type == BenchmarkType.CDI) {
+            assertThatThrownBy(()->load(type,"2026-09-01","2026-09-03",List.of(q(type,"2026-09-02","11"))))
+                    .isInstanceOf(ExternalIntegrationException.class);
+            assertThat(f.rows).hasSize(2); verifyNoInteractions(f.writer); assertThat(f.cached).isEmpty();
+        } else {
+            assertThat(load(type,"2026-09-01","2026-09-03",List.of(q(type,"2026-09-02","11"))))
+                    .hasSize(3);
+        }
+    }
+
+    @Test void ibovPartialProviderRetainsPreviouslyVerifiedQuotes() {
+        f.put(q(BenchmarkType.IBOV,"2026-09-01","140000"));
+        f.put(q(BenchmarkType.IBOV,"2026-09-03","141000"));
+        var recovered = load(BenchmarkType.IBOV,"2026-09-01","2026-09-03",
+                List.of(q(BenchmarkType.IBOV,"2026-09-02","140500")));
+        assertThat(recovered).hasSize(3);
+        assertThat(recovered.getFirst().getValue()).isEqualByComparingTo("140000");
+    }
+
+    @Test void ibovProviderRevisionNeverOverwritesPersistedQuote() {
+        f.put(q(BenchmarkType.IBOV,"2026-09-01","140000"));
+        var quotes = load(BenchmarkType.IBOV,"2026-09-01","2026-09-03",
+                List.of(q(BenchmarkType.IBOV,"2026-09-01","99999"),
+                        q(BenchmarkType.IBOV,"2026-09-02","140500")));
+        assertThat(quotes).hasSize(2);
+        assertThat(quotes.getFirst().getValue()).isEqualByComparingTo("140000");
     }
 
     @Test void invalidConflictingOrOutOfRangePayloadNeverPartiallyPersists() {

@@ -3,6 +3,7 @@ package com.investmanager.api.quote.service;
 import com.investmanager.api.portfoliohistory.model.PortfolioHistoryGranularity;
 import com.investmanager.api.portfoliohistory.model.PortfolioHistoryPeriod;
 import com.investmanager.api.quote.client.BrapiClient;
+import com.investmanager.api.quote.model.HistoricalQuote;
 import com.investmanager.api.quote.client.dto.BrapiHistoricalData;
 import com.investmanager.api.quote.client.dto.BrapiHistoricalPrice;
 import com.investmanager.api.quote.client.dto.BrapiHistoricalResponse;
@@ -123,8 +124,7 @@ class HistoricalQuoteServiceTest {
 
         when(brapiClient.getHistoricalQuotes(
                 "ITUB4",
-                startDate,
-                endDate,
+                "3mo",
                 "1d"
         )).thenReturn(response);
 
@@ -150,8 +150,7 @@ class HistoricalQuoteServiceTest {
 
         verify(brapiClient).getHistoricalQuotes(
                 "ITUB4",
-                startDate,
-                endDate,
+                "3mo",
                 "1d"
         );
     }
@@ -242,6 +241,40 @@ class HistoricalQuoteServiceTest {
         assertThrows(com.investmanager.api.valuation.ValuationUnavailableException.class,
                 () -> historicalQuoteService.getHistoricalQuotes("HGLG11", oldStart, today, PortfolioHistoryGranularity.DAILY));
         org.mockito.Mockito.verifyNoInteractions(brapiClient);
+    }
+
+    @Test
+    void officialArchivesAvoidPaidBrapiQueriesWhenTheyCoverTheEndDate() {
+        CotahistArchiveService archives = org.mockito.Mockito.mock(CotahistArchiveService.class);
+        var start = LocalDate.of(2025, 11, 9);
+        var end = LocalDate.of(2026, 11, 16);
+        org.mockito.Mockito.when(archives.coversRequiredYears(start, end)).thenReturn(true);
+        org.mockito.Mockito.when(archives.quotes("SAPR11", start, end)).thenReturn(List.of(
+                new HistoricalQuote(LocalDate.of(2025, 11, 10), new BigDecimal("35.00")),
+                new HistoricalQuote(LocalDate.of(2026, 11, 16), new BigDecimal("44.00"))));
+        var service = new HistoricalQuoteService(brapiClient, new BrapiHistoricalQuoteMapper(),
+                new BrapiHistoricalRangeMapper(), quoteSupport, null,
+                new com.investmanager.api.shared.integration.IntegrationProperties(), archives);
+        var quotes = service.getHistoricalQuotes("SAPR11", start, end, PortfolioHistoryGranularity.DAILY);
+        assertEquals(2, quotes.size());
+        org.mockito.Mockito.verifyNoInteractions(brapiClient);
+    }
+
+    @Test
+    void failedRecentProviderDoesNotDiscardOfficialArchiveObservations() {
+        CotahistArchiveService archives = org.mockito.Mockito.mock(CotahistArchiveService.class);
+        var start = LocalDate.of(2025, 11, 9);
+        var end = LocalDate.of(2026, 11, 16);
+        org.mockito.Mockito.when(archives.coversRequiredYears(start, end)).thenReturn(true);
+        org.mockito.Mockito.when(archives.quotes("SAPR11", start, end)).thenReturn(List.of(
+                new HistoricalQuote(LocalDate.of(2026, 11, 5), new BigDecimal("44.00"))));
+        org.mockito.Mockito.when(brapiClient.getHistoricalQuotes("SAPR11", "3mo", "1d"))
+                .thenThrow(new com.investmanager.api.shared.integration.ExternalIntegrationException(400, "range_not_supported"));
+        var service = new HistoricalQuoteService(brapiClient, new BrapiHistoricalQuoteMapper(),
+                new BrapiHistoricalRangeMapper(), quoteSupport, null,
+                new com.investmanager.api.shared.integration.IntegrationProperties(), archives);
+        var quotes = service.getHistoricalQuotes("SAPR11", start, end, PortfolioHistoryGranularity.DAILY);
+        assertEquals(1, quotes.size());
     }
 
     private BrapiHistoricalPrice createHistoricalPrice() {

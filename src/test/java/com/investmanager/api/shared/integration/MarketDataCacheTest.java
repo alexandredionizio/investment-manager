@@ -53,19 +53,20 @@ class MarketDataCacheTest {
     }
     @Test void historyCacheUsesIntervalAndExpires() throws Exception {
         properties.setHistoryTtlSeconds(1);
-        LocalDate start=LocalDate.of(2026,9,1), end=start.plusDays(1);
-        when(provider.getHistoricalQuotes(anyString(),any(LocalDate.class),any(LocalDate.class),eq("1d"))).thenReturn(
+        LocalDate start=LocalDate.now(ZoneId.of("America/Sao_Paulo")).minusDays(10), end=start.plusDays(1);
+        when(provider.getHistoricalQuotes(anyString(),eq("3mo"),eq("1d"))).thenReturn(
                 new BrapiHistoricalResponse(List.of(new BrapiHistoricalResult("TEST11","TEST11",false,
-                    new BrapiHistoricalData("1d","1mo",List.of(new BrapiHistoricalPrice(1788274800L,null,null,null,BigDecimal.TEN,null,null))))), null, null));
+                    new BrapiHistoricalData("1d","1mo",List.of(new BrapiHistoricalPrice(start.atStartOfDay(ZoneId.of("America/Sao_Paulo")).toEpochSecond(),null,null,null,BigDecimal.TEN,null,null))))), null, null));
         var service=new HistoricalQuoteService(provider,new BrapiHistoricalQuoteMapper(),new BrapiHistoricalRangeMapper(),support,new MarketDataCache(redis),properties);
         var first=service.getHistoricalQuotes("TEST11",start,end,PortfolioHistoryGranularity.DAILY);
         assertThat(service.getHistoricalQuotes("TEST11",start,end,PortfolioHistoryGranularity.DAILY)).isEqualTo(first);
-        verify(provider).getHistoricalQuotes("TEST11",start,end,"1d");
+        assertThat(first).hasSize(1);
+        verify(provider).getHistoricalQuotes("TEST11","3mo","1d");
         service.getHistoricalQuotes("TEST11",start,end.plusDays(1),PortfolioHistoryGranularity.DAILY);
-        verify(provider).getHistoricalQuotes("TEST11",start,end.plusDays(1),"1d");
+        verify(provider,times(2)).getHistoricalQuotes("TEST11","3mo","1d");
         Thread.sleep(1100);
         service.getHistoricalQuotes("TEST11",start,end,PortfolioHistoryGranularity.DAILY);
-        verify(provider,times(2)).getHistoricalQuotes("TEST11",start,end,"1d");
+        verify(provider,times(3)).getHistoricalQuotes("TEST11","3mo","1d");
     }
     @Test void invalidProviderResponseIsNeverCached() {
         when(provider.getQuote("TEST11")).thenReturn(null);

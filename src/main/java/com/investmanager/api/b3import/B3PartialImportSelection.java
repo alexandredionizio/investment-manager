@@ -35,7 +35,7 @@ public final class B3PartialImportSelection {
             boolean allReady = group.stream().allMatch(row ->
                     row.valid() && row.warnings().isEmpty() &&
                     B3ImportCommitService.supportedMarket(row) &&
-                    (row.expiry() == null || row.expiry().isBlank() || "-".equals(row.expiry().strip())) &&
+                    B3ImportCommitService.supportedExpiry(row) &&
                     row.tradeDate() != null && !row.tradeDate().isAfter(java.time.LocalDate.now()) &&
                     row.quantity() != null && row.unitPrice() != null && row.totalValue() != null &&
                     row.quantity().stripTrailingZeros().scale() <= 8 &&
@@ -52,6 +52,8 @@ public final class B3PartialImportSelection {
                     List<String> reasons = new ArrayList<>();
                     reasons.addAll(row.errors()); reasons.addAll(row.warnings());
                     reasons.addAll(checked.messages());
+                    if (!B3ImportCommitService.supportedExpiry(row))
+                        reasons.add("Prazo/Vencimento incompatível com a negociação: somente vazio, '-' ou a mesma data do negócio no mercado à vista.");
                     if (reasons.isEmpty()) reasons.add("Não importado: há dados ou operações pendentes deste mesmo ativo; conferir histórico, mercado e saldo.");
                     else if ("READY".equals(checked.status()))
                         reasons.add("Outra negociação do mesmo ativo está pendente; grupo preservado para correção.");

@@ -15,10 +15,11 @@ class CdiBenchmarkServiceTest {
     final CdiBenchmarkService service=new CdiBenchmarkService(client,f.synchronizer);
     final LocalDate start=LocalDate.of(2026,9,21),end=start.plusDays(1);
 
-    @Test void shouldLoadEntirePeriodWhenDatabaseIsEmpty() {
+    @Test void shouldLoadOnlyRequestedPeriodWhenDatabaseIsEmpty() {
         when(client.getSeries(eq(12),any(),any())).thenReturn(List.of(new BcbSeriesPointResponse("22/09/2026","0.0551"),new BcbSeriesPointResponse("21/09/2026","0.055")));
         assertThat(service.load(start,end)).hasSize(2);
-        verify(client).getSeries(12,LocalDate.of(2026,7,1),LocalDate.of(2026,9,30));
+        verify(client).getSeries(12,start,end);
+        verifyNoMoreInteractions(client);
     }
     @Test void shouldNotCallBcbWhenRequestedPeriodIsAlreadyStored() {
         f.put(q(BenchmarkType.CDI,start.toString(),"0.055"));

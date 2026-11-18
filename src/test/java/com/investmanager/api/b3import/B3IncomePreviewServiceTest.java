@@ -13,6 +13,11 @@ class B3IncomePreviewServiceTest {
     private final B3IncomePreviewService service = new B3IncomePreviewService();
 
     private MockMultipartFile excel(String movement, String direction, String date, String amount) throws Exception {
+        return excel(movement, direction, date, amount, 100, "R$ 0,50");
+    }
+
+    private MockMultipartFile excel(String movement, String direction, String date, String amount,
+                                    int quantity, Object unitPrice) throws Exception {
         try (var book = new XSSFWorkbook(); var output = new ByteArrayOutputStream()) {
             var sheet = book.createSheet("Movimentação");
             var header = sheet.createRow(0);
@@ -25,12 +30,39 @@ class B3IncomePreviewServiceTest {
             row.createCell(2).setCellValue(movement);
             row.createCell(3).setCellValue("PETR4");
             row.createCell(4).setCellValue("CORRETORA");
-            row.createCell(5).setCellValue(100);
-            row.createCell(6).setCellValue("R$ 0,50");
+            row.createCell(5).setCellValue(quantity);
+            if (unitPrice instanceof Number number) row.createCell(6).setCellValue(number.doubleValue());
+            else if (unitPrice != null) row.createCell(6).setCellValue(unitPrice.toString());
             row.createCell(7).setCellValue(amount);
             book.write(output);
             return new MockMultipartFile("file", "movimentacao.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", output.toByteArray());
         }
+    }
+
+    @Test
+    void acceptsRoundedZeroUnitPriceAndPreservesActualCredit() throws Exception {
+        for (Object unit : java.util.List.of(0, "R$ 0,00")) {
+            var row = service.preview(excel("Dividendo", "Credito", "15/12/2020", "R$ 0,26", 600, unit))
+                    .rows().get(0);
+            assertTrue(row.errors().isEmpty());
+            assertEquals(0, row.unitPrice().signum());
+            assertEquals(new BigDecimal("0.26"), row.creditedAmount());
+            assertEquals(0, new BigDecimal("600").compareTo(row.quantity()));
+            assertTrue(row.warnings().stream().anyMatch(s -> s.contains("informado como zero")));
+        }
+    }
+
+    @Test
+    void zeroUnitExceptionDoesNotAcceptInvalidAmountsOrMissingUnit() throws Exception {
+        for (Object unit : new Object[] { -1, null, "inválido" }) {
+            var row = service.preview(excel("Dividendo", "Credito", "15/12/2020", "R$ 0,26", 600, unit))
+                    .rows().get(0);
+            assertTrue(row.errors().stream().anyMatch(s -> s.startsWith("Preço unitário")));
+        }
+        var zeroQuantity = service.preview(excel("Dividendo", "Credito", "15/12/2020", "R$ 0,26", 0, 0)).rows().get(0);
+        assertTrue(zeroQuantity.errors().stream().anyMatch(s -> s.startsWith("Quantidade")));
+        var zeroCredit = service.preview(excel("Dividendo", "Credito", "15/12/2020", "R$ 0,00", 600, 0)).rows().get(0);
+        assertTrue(zeroCredit.errors().stream().anyMatch(s -> s.startsWith("Valor da Operação")));
     }
 
     @Test

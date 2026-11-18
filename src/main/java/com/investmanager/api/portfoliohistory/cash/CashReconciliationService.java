@@ -52,6 +52,19 @@ public class CashReconciliationService {
         if (checkpoints.findByPortfolio_Id(portfolioId).isPresent()) {
             throw new IllegalArgumentException("Já existe saldo de abertura declarado para esta carteira; não substitua sem auditoria");
         }
+        // The checkpoint represents end-of-day cash. Recording it on/after an
+        // existing event would invalidate the cash history after the declared checkpoint.
+        // Reject before persistence instead of creating an unusable opening.
+        boolean preexisting = capital.findByPortfolio_IdOrderByMovementDateAscIdAsc(portfolioId).stream()
+                .anyMatch(m -> !m.getMovementDate().isAfter(request.date()))
+                || transactions.findByPortfolioIdOrderByTransactionDateAscIdAsc(portfolioId).stream()
+                .anyMatch(t -> !t.getTransactionDate().isAfter(request.date()))
+                || incomes.findByPortfolioIdOrderByPaymentDateAscIdAsc(portfolioId).stream()
+                .anyMatch(i -> !i.getPaymentDate().isAfter(request.date()));
+        if (preexisting) {
+            throw new IllegalArgumentException("A abertura deve anteceder a primeira movimentação da carteira; "
+                    + "não é permitido ignorar operações já registradas");
+        }
         checkpoints.saveAndFlush(new CashOpeningCheckpoint(portfolio, request.date(),
                 request.balance().setScale(2), request.sourceDescription().trim()));
         return reconcile(portfolioId, userId, LocalDate.now());
@@ -66,7 +79,7 @@ public class CashReconciliationService {
         Optional<CashOpeningCheckpoint> opening = checkpoints.findByPortfolio_Id(portfolioId);
         if (opening.isEmpty()) {
             return new CashReconciliationResponse("OPENING_BALANCE_UNKNOWN", asOf, null, null, null, null, 0,
-                    "Sem saldo de abertura declarado: caixa e XIRR indisponíveis; não presumir saldo zero");
+                    "Sem saldo de abertura declarado: caixa indisponível; não presumir saldo zero");
         }
         CashOpeningCheckpoint checkpoint = opening.get();
         if (asOf.isBefore(checkpoint.getCheckpointDate())) {
@@ -102,7 +115,7 @@ public class CashReconciliationService {
         String notice = status.equals("NEGATIVE_CASH")
                 ? "Histórico produz caixa negativo; verificar transferências, custos e eventos ausentes"
                 : "Conciliação PROVISÓRIA: abertura declarada, sem verificação externa; valores brutos de negociação "
-                  + "podem não incluir taxas, impostos, amortizações ou eventos não importados. Não usar para XIRR ainda";
+                  + "podem não incluir taxas, impostos, amortizações ou eventos não importados. não utilizar como extrato auditado";
         return new CashReconciliationResponse(status, asOf, openingDate, checkpoint.getBalance(),
                 result.balance().orElse(null), result.firstDeficitDate(), entries.size(), notice);
     }

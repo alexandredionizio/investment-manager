@@ -15,6 +15,7 @@ import com.investmanager.api.portfoliohistory.service.HistoricalQuoteResolver;
 import com.investmanager.api.portfoliohistory.service.HistoricalAssetQuoteService;
 import com.investmanager.api.portfoliohistory.service.HistoricalAvailability;
 import com.investmanager.api.portfoliohistory.service.PortfolioHistoryDateGenerator;
+import com.investmanager.api.portfoliohistory.service.PortfolioActivityStartDate;
 import com.investmanager.api.portfoliohistory.service.PortfolioHistoryDateRangeResolver;
 import com.investmanager.api.quote.model.HistoricalQuote;
 import com.investmanager.api.quote.service.HistoricalQuoteService;
@@ -33,6 +34,8 @@ import java.util.stream.Collectors;
 @Service
 public class PortfolioReturnService {
 
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(PortfolioReturnService.class);
+
     private static final int QUOTE_LOOKBACK_DAYS = 7;
 
     private final PortfolioRepository portfolioRepository;
@@ -49,7 +52,6 @@ public class PortfolioReturnService {
 
     private final PortfolioDailyMovementsCalculator movementsCalculator;
     private final PortfolioDailyReturnCalculator dailyReturnCalculator;
-    private final PortfolioCumulativeReturnCalculator cumulativeReturnCalculator;
 
     public PortfolioReturnService(
             PortfolioRepository portfolioRepository,
@@ -99,8 +101,6 @@ public class PortfolioReturnService {
         this.dailyReturnCalculator =
                 new PortfolioDailyReturnCalculator();
 
-        this.cumulativeReturnCalculator =
-                new PortfolioCumulativeReturnCalculator();
     }
 
     public PortfolioReturnResponse getReturns(
@@ -144,6 +144,8 @@ public class PortfolioReturnService {
             LocalDate customStartDate, LocalDate customEndDate,
             LocalDate endDate, AssetType assetClass, Long assetId) {
 
+        long requestStarted = System.nanoTime();
+
         validatePortfolioOwnership(
                 portfolioId,
                 userId
@@ -176,13 +178,16 @@ public class PortfolioReturnService {
                         ? null
                         : transactions.getFirst().getTransactionDate();
 
+        // A data de referência histórica considera negociações e pagamentos já registrados.
+        // O cálculo TWR continua começando somente após existir posição contábil válida.
+        LocalDate firstActivityDate = PortfolioActivityStartDate.earliest(transactions, incomes);
         PortfolioHistoryDateRange dateRange =
                 dateRangeResolver.resolve(
                         period,
                         endDate,
                         customStartDate,
                         customEndDate,
-                        firstTransactionDate
+                        firstActivityDate
                 );
 
         if (firstTransactionDate == null || !firstTransactionDate.isBefore(dateRange.endDate())) {
@@ -218,12 +223,15 @@ public class PortfolioReturnService {
                                 )
                         );
 
+        long quotesStarted = System.nanoTime();
         Map<Asset, List<HistoricalQuote>> quotesByAsset =
                 loadHistoricalQuotes(
                         portfolioId,
                         transactionsByAsset,
                         effectiveDateRange
                 );
+        quotesByAsset.replaceAll((asset, quotes) -> quoteResolver.index(quotes));
+        long calculationStarted = System.nanoTime();
 
         Map<LocalDate, PortfolioDailyMovements> movementsByDate =
                 movementsCalculator
@@ -239,8 +247,7 @@ public class PortfolioReturnService {
                                 )
                         );
 
-        List<BigDecimal> dailyReturns =
-                new ArrayList<>();
+        var accumulatedReturn = new PortfolioCumulativeReturnCalculator.Accumulator();
 
         List<PortfolioReturnSeriesPoint> points =
                 new ArrayList<>();
@@ -248,6 +255,8 @@ public class PortfolioReturnService {
         boolean hasReturnBasis = false;
         LocalDate confirmedEnd = HistoricalAvailability.completeThrough(
                 effectiveDateRange.endDate(), quotesByAsset);
+        LocalDate lastValuedDate = null;
+        BigDecimal lastMarketValue = null;
 
         for (LocalDate date : returnDates) {
             if (date.isAfter(confirmedEnd)) break;
@@ -255,11 +264,14 @@ public class PortfolioReturnService {
             LocalDate previousDate =
                     date.minusDays(1);
 
-            validateHistoricalQuotes(
-                    previousDate,
-                    transactionsByAsset,
-                    quotesByAsset
-            );
+            BigDecimal previousMarketValue;
+            if (previousDate.equals(lastValuedDate)) {
+                previousMarketValue = lastMarketValue;
+            } else {
+                validateHistoricalQuotes(previousDate, transactionsByAsset, quotesByAsset);
+                previousMarketValue = historicalValueCalculator.calculate(
+                        previousDate, transactionsByAsset, quotesByAsset);
+            }
 
             validateHistoricalQuotes(
                     date,
@@ -267,19 +279,14 @@ public class PortfolioReturnService {
                     quotesByAsset
             );
 
-            BigDecimal previousMarketValue =
-                    historicalValueCalculator.calculate(
-                            previousDate,
-                            transactionsByAsset,
-                            quotesByAsset
-                    );
-
             BigDecimal currentMarketValue =
                     historicalValueCalculator.calculate(
                             date,
                             transactionsByAsset,
                             quotesByAsset
                     );
+            lastValuedDate = date;
+            lastMarketValue = currentMarketValue;
 
             PortfolioDailyMovements movements =
                     movementsByDate.getOrDefault(
@@ -314,14 +321,8 @@ public class PortfolioReturnService {
                             input
                     );
 
-            dailyReturns.add(
-                    dailyReturn
-            );
-
-            BigDecimal cumulativeReturn =
-                    cumulativeReturnCalculator.calculate(
-                            dailyReturns
-                    );
+            accumulatedReturn.add(dailyReturn);
+            BigDecimal cumulativeReturn = accumulatedReturn.value();
 
             points.add(
                     new PortfolioReturnSeriesPoint(
@@ -332,10 +333,12 @@ public class PortfolioReturnService {
             );
         }
 
-        BigDecimal totalReturn =
-                cumulativeReturnCalculator.calculate(
-                        dailyReturns
-                );
+        BigDecimal totalReturn = accumulatedReturn.value();
+        long completed = System.nanoTime();
+        log.info("portfolioReturnTiming period={} points={} preparationMs={} quotesMs={} calculationMs={} totalMs={}",
+                period, points.size(), (quotesStarted - requestStarted) / 1_000_000,
+                (calculationStarted - quotesStarted) / 1_000_000,
+                (completed - calculationStarted) / 1_000_000, (completed - requestStarted) / 1_000_000);
 
         return new PortfolioReturnResponse(
                 portfolioId,
@@ -357,11 +360,14 @@ public class PortfolioReturnService {
                                 QUOTE_LOOKBACK_DAYS
                         );
 
-        return transactionsByAsset
-                .keySet()
-                .stream()
+        var requiredAssets = transactionsByAsset.keySet().stream()
                 .filter(asset -> positionCalculator.requiresQuotes(
-                        transactionsByAsset.get(asset), dateRange.startDate(), dateRange.endDate()))
+                        transactionsByAsset.get(asset), dateRange.startDate(), dateRange.endDate())).toList();
+        if (historicalAssetQuoteService != null)
+            historicalAssetQuoteService.prepare(requiredAssets, quoteStartDate, dateRange.endDate());
+
+        return requiredAssets
+                .stream()
                 .collect(
                         Collectors.toMap(
                                 asset -> asset,

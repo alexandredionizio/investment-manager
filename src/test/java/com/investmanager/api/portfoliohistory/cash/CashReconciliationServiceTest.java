@@ -109,4 +109,22 @@ class CashReconciliationServiceTest {
         var req = new CashCheckpointRequest(checkpointDate, BigDecimal.ONE, "Comprovante", true);
         assertThrows(IllegalArgumentException.class, () -> service.createCheckpoint(7L, 2L, req));
     }
+    @Test void rejectsOpeningOnOrAfterImportedTradeWithoutSaving() {
+        Transaction imported = new Transaction();
+        imported.setTransactionDate(checkpointDate);
+        when(transactions.findByPortfolioIdOrderByTransactionDateAscIdAsc(7L))
+                .thenReturn(List.of(imported));
+        var req = new CashCheckpointRequest(checkpointDate, BigDecimal.ZERO, "Extrato B3", true);
+        assertThrows(IllegalArgumentException.class, () -> service.createCheckpoint(7L, 2L, req));
+        verify(checkpoints, never()).saveAndFlush(any());
+    }
+    @Test void rejectsOpeningAfterHistoricalCapitalMovementWithoutSaving() {
+        when(capital.findByPortfolio_IdOrderByMovementDateAscIdAsc(7L)).thenReturn(List.of(
+                new CapitalMovement(portfolio, UUID.randomUUID(), CapitalMovement.Kind.CONTRIBUTION,
+                        checkpointDate.minusDays(1), new BigDecimal("100"), null)));
+        var req = new CashCheckpointRequest(checkpointDate, BigDecimal.ZERO, "Extrato B3", true);
+        assertThrows(IllegalArgumentException.class, () -> service.createCheckpoint(7L, 2L, req));
+        verify(checkpoints, never()).saveAndFlush(any());
+    }
+
 }

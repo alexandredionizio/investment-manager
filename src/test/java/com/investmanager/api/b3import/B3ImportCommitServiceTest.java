@@ -80,6 +80,21 @@ class B3ImportCommitServiceTest {
                 any(BigDecimal.class), eq(BigDecimal.TEN))).thenReturn(0L);
     }
 
+    @Test void expiryPolicyAcceptsOnlySameDayForSpotMarket() {
+        var trade = row(42, "Compra", "200");
+        var sameDay = new B3PreviewRow(trade.excelRow(), trade.tradeDate(), trade.movementType(),
+                trade.market(), "01/09/2026", trade.institution(), trade.ticker(),
+                trade.quantity(), trade.unitPrice(), trade.totalValue(), List.of(), List.of());
+        assertTrue(B3ImportCommitService.supportedExpiry(sameDay));
+        assertTrue(B3ImportCommitService.supportedExpiry(trade));
+        assertFalse(B3ImportCommitService.supportedExpiry(new B3PreviewRow(42, DAY, "Compra", "Mercado à Vista",
+                "02/09/2026", "XP", "PETR4", trade.quantity(), trade.unitPrice(), trade.totalValue(), List.of(), List.of())));
+        assertFalse(B3ImportCommitService.supportedExpiry(new B3PreviewRow(42, DAY, "Compra", "Mercado à Vista",
+                "31/02/2026", "XP", "PETR4", trade.quantity(), trade.unitPrice(), trade.totalValue(), List.of(), List.of())));
+        assertFalse(B3ImportCommitService.supportedExpiry(new B3PreviewRow(42, DAY, "Compra", "Mercado Futuro",
+                "01/09/2026", "XP", "PETR4", trade.quantity(), trade.unitPrice(), trade.totalValue(), List.of(), List.of())));
+    }
+
     @Test void confirmationIsMandatoryAndDoesNotAccessDatabase() {
         assertThrows(ResponseStatusException.class, () -> service.commit(file, PORTFOLIO, USER, false));
         verifyNoInteractions(previews, matching, reconciliation, jdbc, transactions);

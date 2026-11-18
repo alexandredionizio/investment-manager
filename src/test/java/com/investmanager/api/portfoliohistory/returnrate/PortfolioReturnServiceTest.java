@@ -378,6 +378,8 @@ class PortfolioReturnServiceTest {
                 "0.2100000000",
                 response.points().get(1).cumulativeReturn()
         );
+        // The following day's opening value reuses the already validated closing value.
+        verify(historicalValueCalculator).calculate(eq(firstDate), anyMap(), anyMap());
     }
 
     @Test

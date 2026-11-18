@@ -46,6 +46,35 @@ class B3PartialImportSelectionTest {
         assertEquals(2,result.excluded().size());
     }
 
+    @Test void sameDayExpiryDoesNotBlockAllEgie3Purchases() {
+        var first = new B3PreviewRow(12, LocalDate.of(2026, 10, 23), "Compra", "Mercado à Vista", "-",
+                "XP", "EGIE3", BigDecimal.valueOf(100), new BigDecimal("30.79"), new BigDecimal("3079.00"), List.of(), List.of());
+        var dated = new B3PreviewRow(42, LocalDate.of(2026, 8, 20), "Compra", "Mercado à Vista", "20/08/2026",
+                "XP", "EGIE3", BigDecimal.valueOf(200), new BigDecimal("27.84"), new BigDecimal("5568.00"), List.of(), List.of());
+        var last = new B3PreviewRow(54, LocalDate.of(2026, 7, 30), "Compra", "Mercado à Vista", "-",
+                "XP", "EGIE3", BigDecimal.valueOf(100), new BigDecimal("29.58"), new BigDecimal("2958.00"), List.of(), List.of());
+        var rows = List.of(first, dated, last);
+        var result = B3PartialImportSelection.evaluate(
+                new B3PreviewResponse("b3.xlsx", 3, 3, 0, rows),
+                new B3ReconciliationResponse("b3.xlsx", 1L, 3, 3, 0, 0,
+                        rows.stream().map(r -> checked(r, "READY", 8L)).toList()));
+        assertEquals(List.of(12, 42, 54), result.accepted().stream().map(B3PreviewRow::excelRow).toList());
+        assertTrue(result.excluded().isEmpty());
+    }
+
+    @Test void differentExpiryStillBlocksWholeInstrumentAndExplainsWhichRow() {
+        var safe = trade(12, "EGIE3", "Compra");
+        var wrong = new B3PreviewRow(42, DAY, "Compra", "Mercado à Vista", "16/09/2026",
+                "XP", "EGIE3", BigDecimal.TEN, BigDecimal.ONE, BigDecimal.TEN, List.of(), List.of());
+        var result = B3PartialImportSelection.evaluate(
+                new B3PreviewResponse("b3.xlsx", 2, 2, 0, List.of(safe, wrong)),
+                new B3ReconciliationResponse("b3.xlsx", 1L, 2, 2, 0, 0,
+                        List.of(checked(safe, "READY", 8L), checked(wrong, "READY", 8L))));
+        assertTrue(result.accepted().isEmpty());
+        assertEquals(2, result.excluded().size());
+        assertTrue(result.excluded().stream().anyMatch(e -> e.excelRow() == 42 && e.reason().contains("Prazo/Vencimento incompatível")));
+    }
+
     @Test void stopsWhenPreviewAndReconciliationDisagree() {
         var buy = trade(2,"PETR4","Compra");
         assertThrows(IllegalStateException.class, () -> B3PartialImportSelection.evaluate(

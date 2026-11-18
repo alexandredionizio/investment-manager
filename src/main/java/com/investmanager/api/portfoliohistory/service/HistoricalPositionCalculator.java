@@ -11,6 +11,12 @@ import java.util.List;
 @Component
 public class HistoricalPositionCalculator {
 
+    public LocalDate lastRequiredQuoteDate(List<Transaction> transactions, LocalDate endDate) {
+        if (calculateQuantity(transactions, endDate).signum() > 0) return endDate;
+        return transactions.stream().map(Transaction::getTransactionDate)
+                .filter(date -> !date.isAfter(endDate)).max(LocalDate::compareTo).orElse(endDate);
+    }
+
     public boolean requiresQuotes(List<Transaction> transactions, LocalDate startDate, LocalDate endDate) {
         return calculateQuantity(transactions, startDate.minusDays(1)).signum() > 0
                 || transactions.stream().anyMatch(transaction ->

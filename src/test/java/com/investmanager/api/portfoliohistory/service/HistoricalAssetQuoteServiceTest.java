@@ -35,6 +35,19 @@ class HistoricalAssetQuoteServiceTest {
         return new Transaction(new Portfolio(),asset,TransactionType.BUY,
                 new BigDecimal("5"),new BigDecimal("100"),start);
     }
+    @Test void batchesOnlyExchangeTradedAssetsWithoutCallingOtherProviders() {
+        var stock = asset(AssetType.STOCK);
+        var fii = asset(AssetType.FII);
+        var etf = asset(AssetType.ETF);
+        when(stock.getTicker()).thenReturn("PETR4");
+        when(fii.getTicker()).thenReturn("KNRI11");
+        when(etf.getTicker()).thenReturn("BOVA11");
+        service.prepare(List.of(stock, fii, etf, asset(AssetType.CRYPTO),
+                asset(AssetType.FIXED_INCOME), asset(AssetType.TREASURE)), start, end);
+        verify(stocks).prepareHistoricalQuotes(List.of("PETR4", "KNRI11", "BOVA11"), start, end);
+        verifyNoMoreInteractions(stocks);
+        verifyNoInteractions(contracts, fixed, treasury, incomes, cryptos);
+    }
     @Test void cryptoUsesOnlyCoinGeckoHistoryAndNeverBrapi() {
         Asset asset=asset(AssetType.CRYPTO);
         when(asset.getTicker()).thenReturn("ETH");
@@ -42,6 +55,27 @@ class HistoricalAssetQuoteServiceTest {
         when(cryptos.quotes(SupportedCryptocurrency.ETH,start,end)).thenReturn(recorded);
         assertEquals(recorded,service.quotes(1L,asset,List.of(purchase(asset)),start,end,PortfolioHistoryGranularity.DAILY));
         verifyNoInteractions(stocks,contracts,treasury,fixed);
+    }
+    @Test void soldInstrumentDoesNotRequestCurrentPricesEvenWithAFutureRepurchase() {
+        Asset stock = asset(AssetType.STOCK);
+        when(stock.getTicker()).thenReturn("TEST11");
+        LocalDate soldOn = start.plusDays(1);
+        var sale = new Transaction(new Portfolio(), stock, TransactionType.SELL,
+                new BigDecimal("5"), new BigDecimal("100"), soldOn);
+        var future = new Transaction(new Portfolio(), stock, TransactionType.BUY,
+                new BigDecimal("5"), new BigDecimal("100"), end.plusDays(1));
+        service.quotes(1L, stock, List.of(purchase(stock), sale, future), start, end, PortfolioHistoryGranularity.DAILY);
+        verify(stocks).getHistoricalQuotes("TEST11", start, soldOn, PortfolioHistoryGranularity.DAILY);
+        verifyNoMoreInteractions(stocks);
+    }
+
+    @Test void partiallySoldInstrumentStillRequiresPricesThroughTheRequestedEnd() {
+        Asset stock = asset(AssetType.STOCK);
+        when(stock.getTicker()).thenReturn("TEST11");
+        var sale = new Transaction(new Portfolio(), stock, TransactionType.SELL,
+                new BigDecimal("2"), new BigDecimal("100"), start.plusDays(1));
+        service.quotes(1L, stock, List.of(purchase(stock), sale), start, end, PortfolioHistoryGranularity.DAILY);
+        verify(stocks).getHistoricalQuotes("TEST11", start, end, PortfolioHistoryGranularity.DAILY);
     }
     @Test void rejectsUnsupportedCryptoWithoutRequestingStockHistory() {
         Asset asset=asset(AssetType.CRYPTO);

@@ -29,12 +29,18 @@ public class HistoricalQuoteService {
 
     private static final String DAILY_INTERVAL = "1d";
 
+    public void prepareHistoricalQuotes(java.util.Collection<String> symbols, LocalDate from, LocalDate to) {
+        if (cotahist != null && from.isBefore(LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo")).minusMonths(3)))
+            cotahist.prepare(symbols, from, to);
+    }
+
     private final BrapiClient brapiClient;
     private final AssetQuoteSupport quoteSupport;
     private final BrapiHistoricalQuoteMapper historicalQuoteMapper;
     private final BrapiHistoricalRangeMapper historicalRangeMapper;
 
     private final MarketDataCache cache;
+    private final CotahistArchiveService cotahist;
     private final IntegrationProperties properties;
     private final JsonMapper json = JsonMapper.builder().build();
     private final ConcurrentMap<String, CompletableFuture<List<HistoricalQuote>>> inFlight = new ConcurrentHashMap<>();
@@ -45,13 +51,20 @@ public class HistoricalQuoteService {
             BrapiHistoricalRangeMapper historicalRangeMapper,
             AssetQuoteSupport quoteSupport) {
 
-        this(brapiClient, historicalQuoteMapper, historicalRangeMapper, quoteSupport, null, new IntegrationProperties());
+        this(brapiClient, historicalQuoteMapper, historicalRangeMapper, quoteSupport, null, new IntegrationProperties(), null);
+    }
+
+    public HistoricalQuoteService(BrapiClient brapiClient, BrapiHistoricalQuoteMapper historicalQuoteMapper,
+            BrapiHistoricalRangeMapper historicalRangeMapper, AssetQuoteSupport quoteSupport,
+            MarketDataCache cache, IntegrationProperties properties) {
+        this(brapiClient, historicalQuoteMapper, historicalRangeMapper, quoteSupport, cache, properties, null);
     }
 
     @Autowired
     public HistoricalQuoteService(BrapiClient brapiClient, BrapiHistoricalQuoteMapper historicalQuoteMapper,
             BrapiHistoricalRangeMapper historicalRangeMapper, AssetQuoteSupport quoteSupport,
-            MarketDataCache cache, IntegrationProperties properties) {
+            MarketDataCache cache, IntegrationProperties properties, CotahistArchiveService cotahist) {
+        this.cotahist = cotahist;
         this.cache = cache;
         this.properties = properties;
         this.brapiClient = brapiClient;
@@ -103,16 +116,54 @@ public class HistoricalQuoteService {
         symbol = quoteSupport.requireSupported(symbol);
 
         final String supported = symbol;
-        return cached("history:v1:" + symbol + ":dates:" + startDate + ":" + endDate,
-                () -> {
-                    // Brapi free history cannot reconstruct periods exceeding its three-month window.
-                    // Preserve previously cached real history, but never query an unsupported range
-                    // or silently label a shorter series as a complete 6M/1Y history.
-                    if (startDate.isBefore(LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo")).minusMonths(3)))
-                        throw new ValuationUnavailableException(
-                                "Histórico de " + supported + " anterior aos últimos três meses não disponível na fonte gratuita; não foi possível calcular o período completo");
-                    return mapHistoricalQuotes(supported, brapiClient.getHistoricalQuotes(supported, startDate, endDate, DAILY_INTERVAL));
-                });
+        final LocalDate today = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo"));
+        final LocalDate freeBoundary = today.minusMonths(3);
+        // For dates older than the provider's free window, use official locally
+        // supplied B3 observations. A missing year is never silently skipped.
+        if (startDate.isBefore(freeBoundary)) {
+            if (cotahist == null || !cotahist.coversRequiredYears(startDate, endDate)) {
+                var missing = new java.util.ArrayList<Integer>();
+                for (int year = startDate.getYear(); year <= endDate.getYear(); year++) {
+                    if (cotahist == null || !cotahist.coversRequiredYears(
+                            LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31))) missing.add(year);
+                }
+                throw new ValuationUnavailableException("Histórico oficial de " + supported
+                        + " indisponível para os anos: " + missing + ". Forneça os arquivos COTAHIST correspondentes.");
+            }
+            var combined = new java.util.TreeMap<LocalDate, HistoricalQuote>();
+            for (var point : cotahist.quotes(supported, startDate, endDate)) combined.put(point.date(), point);
+            if (combined.isEmpty())
+                throw new ValuationUnavailableException("COTAHIST não contém cotações para " + supported
+                        + " no intervalo solicitado");
+            // Annual 2026 archives can contain confirmed observations through the
+            // last trading session. Do not query the paid/date-range Brapi route
+            // again when those observations already cover the requested endpoint.
+            LocalDate latest = combined.lastKey();
+            boolean recentPublicationMissing = latest.isBefore(endDate.minusDays(4));
+            if (recentPublicationMissing && !endDate.isBefore(freeBoundary)) {
+                LocalDate recentStart = freeBoundary.plusDays(1);
+                if (!recentStart.isAfter(endDate)) {
+                    try {
+                        // The free endpoint supports a rolling range, not necessarily
+                        // arbitrary startDate/endDate queries (HTTP 400 in the logs).
+                        for (var point : mapHistoricalQuotes(supported,
+                                brapiClient.getHistoricalQuotes(supported, "3mo", DAILY_INTERVAL))) {
+                            if (!point.date().isBefore(recentStart) && !point.date().isAfter(endDate))
+                                combined.put(point.date(), point);
+                        }
+                    } catch (RuntimeException unavailableRecent) {
+                        // Keep genuine archived observations, without fabricating
+                        // an end-of-period price or masking missing coverage.
+                    }
+                }
+            }
+            return List.copyOf(combined.values());
+        }
+        return cached("history:v2:" + symbol + ":dates:" + startDate + ":" + endDate,
+                () -> mapHistoricalQuotes(supported,
+                        brapiClient.getHistoricalQuotes(supported, "3mo", DAILY_INTERVAL)).stream()
+                        .filter(point -> !point.date().isBefore(startDate) && !point.date().isAfter(endDate))
+                        .toList());
 
     }
 
