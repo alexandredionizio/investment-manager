@@ -13,13 +13,13 @@ import org.springframework.beans.factory.annotation.Autowired;
 import com.investmanager.api.shared.integration.MarketDataCache;
 import com.investmanager.api.shared.integration.IntegrationProperties;
 import com.investmanager.api.shared.integration.IntegrationBudgetFilter;
-import com.investmanager.api.shared.integration.ExternalIntegrationException;
+import com.investmanager.api.shared.integration.InFlight;
 import com.investmanager.api.valuation.ValuationUnavailableException;
 import tools.jackson.databind.json.JsonMapper;
 import java.time.Duration;
-import java.util.Arrays;
-import java.util.function.Supplier;
-import java.util.concurrent.*;
+import java.time.ZoneId;
+import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
 
 import java.time.LocalDate;
 import java.util.List;
@@ -30,8 +30,19 @@ public class HistoricalQuoteService {
     private static final String DAILY_INTERVAL = "1d";
 
     public void prepareHistoricalQuotes(java.util.Collection<String> symbols, LocalDate from, LocalDate to) {
-        if (cotahist != null && from.isBefore(LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo")).minusMonths(3)))
-            cotahist.prepare(symbols, from, to);
+        quoteSupport.prepare(symbols);
+        LocalDate today = LocalDate.now(MARKET);
+        if (cotahist != null) {
+            try {
+                cotahist.prepare(symbols, from, to);
+            } catch (ValuationUnavailableException unavailable) {
+                if (from.isBefore(today.minusMonths(3))) throw unavailable;
+                // Inside the free window a damaged optional archive must not block Brapi.
+                return;
+            }
+        }
+        if (cache != null && !to.isBefore(today.minusMonths(3)))
+            cache.prefetch(symbols.stream().map(s -> key(s, "3mo", today)).toList());
     }
 
     private final BrapiClient brapiClient;
@@ -43,7 +54,14 @@ public class HistoricalQuoteService {
     private final CotahistArchiveService cotahist;
     private final IntegrationProperties properties;
     private final JsonMapper json = JsonMapper.builder().build();
-    private final ConcurrentMap<String, CompletableFuture<List<HistoricalQuote>>> inFlight = new ConcurrentHashMap<>();
+    private static final ZoneId MARKET = ZoneId.of("America/Sao_Paulo");
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(HistoricalQuoteService.class);
+    private final InFlight<String, Series> inFlight = new InFlight<>();
+
+    // A provider response for a narrower range must never serve a different slice.
+    private record Series(String restrictedTo, List<HistoricalQuote> points) {
+        boolean accepts(String slice) { return restrictedTo == null || restrictedTo.equals(slice); }
+    }
 
     public HistoricalQuoteService(
             BrapiClient brapiClient,
@@ -89,10 +107,7 @@ public class HistoricalQuoteService {
 
         symbol = quoteSupport.requireSupported(symbol);
 
-        final String supported = symbol;
-        return cached("history:v1:" + symbol + ":range:" + range + ":" + LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo")),
-                () -> mapHistoricalQuotes(supported, brapiClient.getHistoricalQuotes(supported, range, DAILY_INTERVAL)));
-
+        return series(symbol, range, null, null);
     }
 
     public List<HistoricalQuote> getHistoricalQuotes(
@@ -115,110 +130,119 @@ public class HistoricalQuoteService {
 
         symbol = quoteSupport.requireSupported(symbol);
 
-        final String supported = symbol;
-        final LocalDate today = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo"));
-        final LocalDate freeBoundary = today.minusMonths(3);
-        // For dates older than the provider's free window, use official locally
-        // supplied B3 observations. A missing year is never silently skipped.
-        if (startDate.isBefore(freeBoundary)) {
-            if (cotahist == null || !cotahist.coversRequiredYears(startDate, endDate)) {
-                var missing = new java.util.ArrayList<Integer>();
-                for (int year = startDate.getYear(); year <= endDate.getYear(); year++) {
-                    if (cotahist == null || !cotahist.coversRequiredYears(
-                            LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31))) missing.add(year);
-                }
-                throw new ValuationUnavailableException("Histórico oficial de " + supported
-                        + " indisponível para os anos: " + missing + ". Forneça os arquivos COTAHIST correspondentes.");
+        LocalDate boundary = LocalDate.now(MARKET).minusMonths(3);
+        boolean needsArchive = startDate.isBefore(boundary);
+        // A new year may be entirely inside the rolling window, before publication of its first ZIP.
+        LocalDate archiveEnd = endDate;
+        if (needsArchive && endDate.getYear() > boundary.getYear() && cotahist != null
+                && !cotahist.coversRequiredYears(endDate.withDayOfYear(1), endDate)) {
+            archiveEnd = endDate.withDayOfYear(1).minusDays(1);
+        }
+        List<HistoricalQuote> local;
+        try {
+            local = cotahist == null ? List.of() : cotahist.quotes(symbol, startDate, archiveEnd);
+        } catch (ValuationUnavailableException unavailable) {
+            if (needsArchive) throw unavailable;
+            local = List.of();
+        }
+        if (needsArchive && local.isEmpty()) {
+            var missing = new java.util.ArrayList<Integer>();
+            for (int year = startDate.getYear(); year <= archiveEnd.getYear(); year++) {
+                if (cotahist == null || !cotahist.coversRequiredYears(
+                        LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31))) missing.add(year);
             }
-            var combined = new java.util.TreeMap<LocalDate, HistoricalQuote>();
-            for (var point : cotahist.quotes(supported, startDate, endDate)) combined.put(point.date(), point);
-            if (combined.isEmpty())
-                throw new ValuationUnavailableException("COTAHIST não contém cotações para " + supported
-                        + " no intervalo solicitado");
-            // Annual 2026 archives can contain confirmed observations through the
-            // last trading session. Do not query the paid/date-range Brapi route
-            // again when those observations already cover the requested endpoint.
-            LocalDate latest = combined.lastKey();
-            boolean recentPublicationMissing = latest.isBefore(endDate.minusDays(4));
-            if (recentPublicationMissing && !endDate.isBefore(freeBoundary)) {
-                LocalDate recentStart = freeBoundary.plusDays(1);
-                if (!recentStart.isAfter(endDate)) {
+            throw new ValuationUnavailableException(missing.isEmpty()
+                    ? "COTAHIST não contém cotações para " + symbol + " no intervalo solicitado"
+                    : "Histórico oficial de " + symbol + " indisponível para os anos: " + missing
+                            + ". Forneça os arquivos COTAHIST correspondentes.");
+        }
+        if (!local.isEmpty()) {
+            var latest = local.getLast().date();
+            log.debug("trace={} period={} symbol={} source=B3 from={} to={} asOf={}",
+                    IntegrationBudgetFilter.trace(), IntegrationBudgetFilter.period(), symbol, startDate, endDate, latest);
+            // Preserve the existing publication tolerance for long histories.
+            if (needsArchive && (endDate.isBefore(boundary) || !latest.isBefore(endDate.minusDays(4)))) return local;
+            if (!needsArchive && !local.getFirst().date().isAfter(startDate) && !latest.isBefore(endDate)) return local;
+        }
+        LocalDate from = needsArchive ? boundary : startDate;
+        try {
+            var recent = series(symbol, "3mo", from, endDate).stream()
+                    .filter(p -> !p.date().isBefore(from) && !p.date().isAfter(endDate)).toList();
+            if (local.isEmpty()) return recent;
+            var merged = new TreeMap<LocalDate, HistoricalQuote>();
+            local.forEach(p -> merged.put(p.date(), p));
+            recent.forEach(p -> merged.putIfAbsent(p.date(), p));
+            return List.copyOf(merged.values());
+        } catch (RuntimeException failure) {
+            if (!needsArchive) throw failure;
+            log.warn("trace={} symbol={} supplement=unavailable asOf={} category={}",
+                    IntegrationBudgetFilter.trace(), symbol, local.getLast().date(), failure.getClass().getSimpleName());
+            return local;
+        }
+    }
+
+    private static String key(String symbol, String range, LocalDate today) {
+        return "history:v3:" + symbol + ":" + range + ":" + DAILY_INTERVAL + ":" + today;
+    }
+
+    private List<HistoricalQuote> series(String symbol, String range, LocalDate from, LocalDate to) {
+        LocalDate today = LocalDate.now(MARKET);
+        String key = key(symbol, range, today);
+        String slice = from + ":" + to;
+        long start = System.nanoTime();
+        String[] outcome = {"wait"};
+        Series result = null;
+        try {
+            result = inFlight.load(key, properties.getBrapi().getOperationTimeoutMs(), () -> {
+                outcome[0] = "miss";
+                String value = cache == null ? null : cache.get(key);
+                if (value != null) {
                     try {
-                        // The free endpoint supports a rolling range, not necessarily
-                        // arbitrary startDate/endDate queries (HTTP 400 in the logs).
-                        for (var point : mapHistoricalQuotes(supported,
-                                brapiClient.getHistoricalQuotes(supported, "3mo", DAILY_INTERVAL))) {
-                            if (!point.date().isBefore(recentStart) && !point.date().isAfter(endDate))
-                                combined.put(point.date(), point);
-                        }
-                    } catch (RuntimeException unavailableRecent) {
-                        // Keep genuine archived observations, without fabricating
-                        // an end-of-period price or masking missing coverage.
-                    }
+                        Series saved = json.readValue(value, Series.class);
+                        if (saved != null && saved.points() != null && !saved.points().isEmpty()
+                                && saved.points().stream().allMatch(p -> p != null && p.date() != null
+                                && !p.date().isAfter(today) && p.closePrice() != null && p.closePrice().signum() >= 0)) {
+                            if (saved.accepts(slice)) {
+                                outcome[0] = "hit";
+                                return saved;
+                            }
+                        } else cache.invalidEntry();
+                    } catch (tools.jackson.core.JacksonException invalid) { cache.invalidEntry(); }
                 }
+                return fetch(symbol, range, today, slice, key);
+            });
+            if (!result.accepts(slice)) {
+                outcome[0] = "miss";
+                result = fetch(symbol, range, today, slice, key);
             }
-            return List.copyOf(combined.values());
-        }
-        return cached("history:v2:" + symbol + ":dates:" + startDate + ":" + endDate,
-                () -> mapHistoricalQuotes(supported,
-                        brapiClient.getHistoricalQuotes(supported, "3mo", DAILY_INTERVAL)).stream()
-                        .filter(point -> !point.date().isBefore(startDate) && !point.date().isAfter(endDate))
-                        .toList());
-
-    }
-
-    private List<HistoricalQuote> cached(String key, Supplier<List<HistoricalQuote>> load) {
-        if (cache == null) return load.get();
-        // Dashboard sections can request the same uncached range concurrently.
-        // Share only that in-flight load; Redis remains the cache and failures are never retained.
-        var pending = new CompletableFuture<List<HistoricalQuote>>();
-        var existing = inFlight.putIfAbsent(key, pending);
-        if (existing != null) return awaitHistory(existing);
-        try {
-            var result = loadCached(key, load);
-            pending.complete(result);
-            return result;
-        } catch (RuntimeException | Error failure) {
-            pending.completeExceptionally(failure);
-            throw failure;
+            return result.points();
         } finally {
-            inFlight.remove(key, pending);
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            if (log.isDebugEnabled()) log.debug("trace={} period={} symbol={} source=Brapi range={} interval=1d from={} to={} asOf={} cache={} waitMs={} elapsedMs={}",
+                    IntegrationBudgetFilter.trace(), IntegrationBudgetFilter.period(), symbol, range, from, to,
+                    result == null ? null : result.points().stream().map(HistoricalQuote::date).max(LocalDate::compareTo).orElse(null),
+                    outcome[0], outcome[0].equals("wait") ? elapsed : 0, elapsed);
         }
     }
 
-    private List<HistoricalQuote> awaitHistory(CompletableFuture<List<HistoricalQuote>> pending) {
-        long remaining = IntegrationBudgetFilter.remainingNanos(
-                TimeUnit.MILLISECONDS.toNanos(properties.getBrapi().getOperationTimeoutMs()));
-        if (remaining <= 0) throw new ExternalIntegrationException(504, "request_budget");
-        try {
-            return pending.get(remaining, TimeUnit.NANOSECONDS);
-        } catch (TimeoutException timeout) {
-            // One caller's deadline must not cancel another caller's request.
-            throw new ExternalIntegrationException(504, "history_wait_timeout");
-        } catch (InterruptedException interrupted) {
-            Thread.currentThread().interrupt();
-            throw new ExternalIntegrationException(503, "interrupted");
-        } catch (ExecutionException failed) {
-            if (failed.getCause() instanceof RuntimeException failure) throw failure;
-            if (failed.getCause() instanceof Error error) throw error;
-            throw new ExternalIntegrationException(502, "invalid_history");
+    private Series fetch(String symbol, String range, LocalDate today, String slice, String key) {
+        var response = brapiClient.getHistoricalQuotes(symbol, range, DAILY_INTERVAL);
+        var points = mapHistoricalQuotes(symbol, response);
+        var data = response.results().getFirst().data();
+        if (data.usedInterval() != null && !DAILY_INTERVAL.equals(data.usedInterval())
+                || points.stream().anyMatch(p -> p.date().isAfter(today)))
+            throw new IllegalStateException("Intervalo histórico inválido");
+        boolean narrower = data.usedRange() != null && !range.equals(data.usedRange());
+        if ("3mo".equals(range)) {
+            // A truncated response may supply observations for this slice only. Do not
+            // promote it to a rolling cache hit across periods or fill absent sessions.
+            narrower |= points.stream().noneMatch(p -> !p.date().isAfter(today.minusMonths(3).plusDays(4)))
+                    || points.stream().noneMatch(p -> !p.date().isBefore(today.minusDays(4)));
         }
-    }
-
-    private List<HistoricalQuote> loadCached(String key, Supplier<List<HistoricalQuote>> load) {
-        String value = cache.get(key);
-        if (value != null) {
-            try {
-                HistoricalQuote[] points = json.readValue(value, HistoricalQuote[].class);
-                if (points != null && points.length > 0 && Arrays.stream(points).allMatch(p ->
-                        p != null && p.date() != null && p.closePrice() != null && p.closePrice().signum() >= 0))
-                    return List.of(points);
-            } catch (tools.jackson.core.JacksonException ignored) { /* Miss on invalid cached JSON. */ }
-            cache.invalidEntry();
-        }
-        List<HistoricalQuote> points = load.get();
-        if (!points.isEmpty()) cache.put(key, json.writeValueAsString(points), Duration.ofSeconds(properties.getHistoryTtlSeconds()));
-        return points;
+        var result = new Series(narrower ? slice : null, points);
+        if (cache != null && !points.isEmpty())
+            cache.put(key, json.writeValueAsString(result), Duration.ofSeconds(properties.getHistoryTtlSeconds()));
+        return result;
     }
 
     private List<HistoricalQuote> mapHistoricalQuotes(

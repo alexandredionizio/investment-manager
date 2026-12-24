@@ -9,6 +9,8 @@ import org.springframework.data.repository.query.Param;
 
 public interface AssetRepository extends JpaRepository<Asset, Long> {
     List<Asset> findByTickerIgnoreCase(String ticker);
+    @Query("select a from Asset a where upper(a.ticker) in :tickers")
+    List<Asset> findQuoteRegistrations(@Param("tickers") java.util.Collection<String> tickers);
     @org.springframework.data.jpa.repository.Query("select a from Asset a where upper(trim(a.ticker)) = :ticker")
     List<Asset> findByNormalizedTicker(@org.springframework.data.repository.query.Param("ticker") String ticker);
     /** Confirmed B3 ticker identities, including historical aliases. Never guesses by name. */

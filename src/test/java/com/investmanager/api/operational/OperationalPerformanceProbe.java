@@ -45,6 +45,7 @@ import static org.mockito.Mockito.doAnswer;
 /** Explicit local measurement, excluded by default Surefire name patterns. No real providers. */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
 @SpringBootTest(webEnvironment=SpringBootTest.WebEnvironment.RANDOM_PORT, properties={
+        "investment.market-data.cotahist-directory=target/synthetic-im067",
         "brapi.token=synthetic-token", "jwt.secret=MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=",
         "spring.jpa.properties.hibernate.generate_statistics=true",
         "logging.level.org.hibernate.stat=OFF", "logging.level.org.hibernate.session.metrics=OFF",
@@ -83,6 +84,94 @@ class OperationalPerformanceProbe {
     final JsonMapper json = new JsonMapper();
     final List<Map<String,Object>> measurements = new ArrayList<>();
     String token;
+    volatile String trace = UUID.randomUUID().toString();
+
+    @Autowired com.investmanager.api.quote.service.CotahistQuoteStore archive;
+    static final Map<String, AtomicInteger> historyBySymbol = new ConcurrentHashMap<>();
+
+    /** Run explicitly with -Dtest=OperationalPerformanceProbe#dashboardPeriods. */
+    @Test void dashboardPeriods() throws Exception {
+        doAnswer(inv -> {
+            Object value = inv.callRealMethod();
+            (value == null ? misses : hits).incrementAndGet();
+            return value;
+        }).when(cache).get(anyString());
+        var user = users.save(new User("Synthetic", "dashboard@example.test", "unused"));
+        token = jwt.generateToken(user);
+        get("/api/v1/portfolios", 200);
+        var today = LocalDate.now(zone);
+        var first = today.minusDays(2479);
+        var stats = emf.unwrap(SessionFactory.class).getStatistics();
+        System.out.printf("IM067 policy history=%d quote=%d concurrency=%d delay=%d%n",
+                properties.getHistoryTtlSeconds(), properties.getQuoteTtlSeconds(),
+                properties.getBrapi().getMaxConcurrent(), latencyMs);
+        for (int batch = 0; batch < 5; batch++) {
+            var portfolio = portfolios.save(new Portfolio("Probe " + batch, "Synthetic", user));
+            var symbols = new ArrayList<String>();
+            for (int i = 0; i < 27; i++) {
+                var asset = new Asset();
+                asset.setTicker("IM" + batch + "X" + i);
+                asset.setName("Probe " + batch + " " + i);
+                asset.setType(i == 0 ? AssetType.ETF : AssetType.STOCK);
+                asset.setExchange("B3");
+                assets.save(asset);
+                symbols.add(asset.getTicker());
+                transactions.save(new Transaction(portfolio, asset, TransactionType.BUY, BigDecimal.TEN, BigDecimal.TEN, first));
+            }
+            for (int year = first.minusDays(7).getYear(); year <= today.getYear(); year++) {
+                var prices = new TreeMap<LocalDate, BigDecimal>();
+                for (var d = LocalDate.of(year, 1, 1); d.getYear() == year && d.isBefore(today.minusDays(9)); d = d.plusDays(1))
+                    if (weekday(d)) prices.put(d, probePrice(d));
+                var series = new HashMap<String, TreeMap<LocalDate, BigDecimal>>();
+                symbols.forEach(symbol -> series.put(symbol, prices));
+                archive.save(year, 1, 1, series);
+            }
+            String base = "/api/v1/portfolios/" + portfolio.getId();
+            var paths = List.of("/returns?period=ONE_MONTH", "/returns?period=ONE_YEAR", "/returns?period=ALL",
+                    "/positions/valuations", "/history?period=ONE_MONTH", "/benchmark-comparison?period=ONE_MONTH");
+            var reference = new ConcurrentHashMap<String, String>();
+            for (int run = 0; run <= 6; run++) {
+                trace = UUID.randomUUID().toString();
+                stats.clear();
+                hits.set(0); misses.set(0); peak.set(0); callsByPath.clear(); historyBySymbol.clear();
+                var times = new ArrayList<Long>();
+                try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+                    var tasks = paths.stream().map(path -> pool.submit(() -> {
+                        long start = System.nanoTime();
+                        String body = get(base + path, 200);
+                        long ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                        if (path.startsWith("/returns")) {
+                            if (path.endsWith("ALL")) assertThat(json.readTree(body).get("points").size()).isEqualTo(2480);
+                            if (reference.putIfAbsent(path, body) != null) assertThat(body).isEqualTo(reference.get(path));
+                        }
+                        if (path.endsWith("valuations")) {
+                            assertThat(json.readTree(body).size()).isEqualTo(27);
+                            assertThat(body).doesNotContain("UNAVAILABLE");
+                        }
+                        return ms;
+                    })).toList();
+                    for (var task : tasks) times.add(task.get(65, TimeUnit.SECONDS));
+                }
+                System.out.printf("IM067 %s %s history=%s quote=%s symbols=%d peak=%d hits=%d misses=%d sql=%d%n",
+                        run == 0 ? "cold" : "warm", times, callsByPath.getOrDefault("/api/v2/stocks/historical", new AtomicInteger()),
+                        callsByPath.getOrDefault("/api/v2/stocks/quote", new AtomicInteger()), historyBySymbol.size(),
+                        peak.get(), hits.get(), misses.get(), stats.getPrepareStatementCount());
+                if (!Boolean.getBoolean("probe.baseline")) {
+                    assertThat(historyBySymbol).hasSize(run == 0 ? 27 : 0);
+                    historyBySymbol.values().forEach(count -> assertThat(count.get()).isOne());
+                }
+            }
+            if (batch == 0) {
+                Files.createDirectories(Path.of("target/operational"));
+                Files.writeString(Path.of("target/operational/im067-" + (Boolean.getBoolean("probe.baseline") ? "before" : "after") + ".json"),
+                        json.writeValueAsString(new TreeMap<>(reference)));
+            }
+        }
+    }
+
+    static BigDecimal probePrice(LocalDate date) {
+        return BigDecimal.valueOf(1000 + date.toEpochDay() % 113, 2);
+    }
 
     @Test void measureIsolatedPortfolios() throws Exception {
         doAnswer(inv -> { Object value=inv.callRealMethod(); (value==null?misses:hits).incrementAndGet(); return value; })
@@ -168,7 +257,7 @@ class OperationalPerformanceProbe {
     private String get(String path,int expected) {
         try {
             var response=client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path))
-                    .header("Authorization","Bearer "+token).timeout(Duration.ofSeconds(60)).GET().build(),HttpResponse.BodyHandlers.ofString());
+                    .header("X-Dashboard-Trace", trace).header("Authorization","Bearer "+token).timeout(Duration.ofSeconds(60)).GET().build(),HttpResponse.BodyHandlers.ofString());
             assertThat(response.statusCode()).as("%s: %s",path,expected==200&&response.statusCode()!=200?response.body():"").isEqualTo(expected);
             if(expected!=200) assertThat(response.body()).doesNotContain("currentValue","totalReturn");
             return response.body();
@@ -207,8 +296,10 @@ class OperationalPerformanceProbe {
                 body="{\"results\":[{\"symbol\":\""+symbol+"\",\"data\":{\"currency\":\"BRL\",\"regularMarketPrice\":11}}]}";
             } else {
                 LocalDate today=LocalDate.now(ZoneId.of("America/Sao_Paulo"));
-                String points=today.minusDays(400).datesUntil(today.plusDays(1)).filter(OperationalPerformanceProbe::weekday)
-                        .map(d->"{\"date\":"+d.atStartOfDay(ZoneId.of("America/Sao_Paulo")).toEpochSecond()+",\"close\":10}")
+                boolean probe = symbol.startsWith("IM");
+                if (probe) historyBySymbol.computeIfAbsent(symbol, k -> new AtomicInteger()).incrementAndGet();
+                String points=(probe ? today.minusMonths(3) : today.minusDays(400)).datesUntil(today.plusDays(1)).filter(OperationalPerformanceProbe::weekday)
+                        .map(d->"{\"date\":"+d.atStartOfDay(zone).toEpochSecond()+",\"close\":"+(probe ? probePrice(d) : BigDecimal.TEN)+"}")
                         .collect(java.util.stream.Collectors.joining(",","[","]"));
                 body=path.contains("v2")?"{\"results\":[{\"symbol\":\""+symbol+"\",\"changed\":false,\"data\":{\"historicalDataPrice\":"+points+"}}]}":
                         "{\"results\":[{\"symbol\":\"^BVSP\",\"historicalDataPrice\":"+points+"}]}";

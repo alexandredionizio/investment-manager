@@ -9,6 +9,11 @@ import org.springframework.stereotype.Component;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.Collection;
+import java.util.Map;
+import java.util.stream.Collectors;
+import org.springframework.web.context.request.RequestAttributes;
+import org.springframework.web.context.request.RequestContextHolder;
 
 @Component
 public class AssetQuoteSupport {
@@ -19,9 +24,32 @@ public class AssetQuoteSupport {
         this.assets = assets;
     }
 
+    private static final String REGISTRATIONS = AssetQuoteSupport.class.getName();
+
+    // Only registrations from this authorized request are reused, including conflicting matches.
+    public void prepare(Collection<String> symbols) {
+        var request = RequestContextHolder.getRequestAttributes();
+        if (request == null || symbols.isEmpty()) return;
+        var tickers = symbols.stream().map(t -> t.strip().toUpperCase(Locale.ROOT)).collect(Collectors.toSet());
+        var registrations = assets.findQuoteRegistrations(tickers).stream()
+                .collect(Collectors.groupingBy(a -> a.getTicker().toUpperCase(Locale.ROOT)));
+        tickers.forEach(t -> registrations.putIfAbsent(t, List.of()));
+        request.setAttribute(REGISTRATIONS, registrations, RequestAttributes.SCOPE_REQUEST);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Asset> registrations(String ticker) {
+        var request = RequestContextHolder.getRequestAttributes();
+        if (request != null) {
+            var batch = (Map<String, List<Asset>>) request.getAttribute(REGISTRATIONS, RequestAttributes.SCOPE_REQUEST);
+            if (batch != null && batch.containsKey(ticker)) return batch.get(ticker);
+        }
+        return assets.findByTickerIgnoreCase(ticker);
+    }
+
     public String requireSupported(String symbol) {
         String normalized = symbol == null ? "" : symbol.strip().toUpperCase(Locale.ROOT);
-        List<Asset> matches = assets.findByTickerIgnoreCase(normalized);
+        List<Asset> matches = registrations(normalized);
         if (matches.isEmpty()) {
             throw new UnsupportedAssetQuoteException(normalized,
                     "cadastre o ativo com sua classe e bolsa antes de consultar a cotação.");

@@ -72,9 +72,14 @@ public class CotahistArchiveService {
                 int archiveYear = year;
                 Set<String> missing = symbols.stream().filter(symbol -> {
                     CachedQuotes found = cached.get(new SymbolYear(symbol, archiveYear));
-                    return found == null || (stamp != null && (found.stamp() != stamp || found.size() != size));
+                    return found == null || (stamp == null && store == null)
+                            || (stamp != null && (found.stamp() != stamp || found.size() != size));
                 }).collect(Collectors.toSet());
                 if (missing.isEmpty()) continue;
+                if (path == null && store == null) {
+                    missing.forEach(symbol -> cached.remove(new SymbolYear(symbol, archiveYear)));
+                    continue;
+                }
                 if (store != null) {
                     store.find(missing, year, stamp, size).forEach((symbol, saved) -> {
                         cached.put(new SymbolYear(symbol, archiveYear),
@@ -101,13 +106,13 @@ public class CotahistArchiveService {
         if (from == null || to == null || from.isAfter(to) || ticker == null || ticker.isBlank()) return List.of();
         String symbol = ticker.trim().toUpperCase(Locale.ROOT);
         prepare(List.of(symbol), from, to);
-        var merged = new TreeMap<LocalDate, BigDecimal>();
+        var merged = new java.util.ArrayList<HistoricalQuote>();
         for (int year = from.getYear(); year <= to.getYear(); year++) {
             var found = cached.get(new SymbolYear(symbol, year));
             if (found == null) return List.of();
-            found.prices().subMap(from, true, to, true).forEach(merged::put);
+            found.prices().subMap(from, true, to, true).forEach((date, price) -> merged.add(new HistoricalQuote(date, price)));
         }
-        return merged.entrySet().stream().map(e -> new HistoricalQuote(e.getKey(), e.getValue())).toList();
+        return List.copyOf(merged);
     }
 
     private Path archivePath(int year) {

@@ -363,6 +363,10 @@ class BenchmarkComparisonServiceTest {
 
     @Test
     void shouldCalculateBenchmarksCorrectlyWhenPeriodStartsOnWeekend() {
+        // Keep the Friday baseline inside the free rolling window on every run.
+        service = new BenchmarkComparisonService(portfolioReturnService, cdiBenchmarkService,
+                ibovBenchmarkService, new CdiReturnCalculator(), new IbovReturnCalculator(),
+                java.time.Clock.fixed(java.time.Instant.parse("2026-09-22T15:00:00Z"), java.time.ZoneId.of("America/Sao_Paulo")));
 
         Long portfolioId = 1L;
         Long userId = 10L;

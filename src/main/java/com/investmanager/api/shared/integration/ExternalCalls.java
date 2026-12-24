@@ -69,8 +69,9 @@ public class ExternalCalls {
             outcome = "failure"; category = e.category(); throw e;
         } finally {
             if (task != null && !task.isDone()) task.cancel(true);
-            log.info("integration={} operation={} attempts={} elapsedMs={} outcome={} category={}",
-                    provider, operation, attempts.get(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), outcome, category);
+            log.info("integration={} operation={} attempts={} elapsedMs={} outcome={} category={} trace={}",
+                    provider, operation, attempts.get(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started), outcome, category,
+                    IntegrationBudgetFilter.trace());
         }
     }
 

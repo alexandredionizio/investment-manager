@@ -76,6 +76,16 @@ class CotahistArchiveServiceTest {
         assertTrue(source.quotes("SAPR11", from, to).isEmpty());
     }
 
+    @Test void removedTemporaryArchiveWithoutPersistentStoreCannotLeavePhantomPrices() throws Exception {
+        writeArchive(2025, "SAPR11", "20251021", "0000000042321");
+        var source = new CotahistArchiveService(temp.toString());
+        var from = LocalDate.of(2025, 1, 1);
+        var to = LocalDate.of(2025, 12, 31);
+        assertEquals(1, source.quotes("SAPR11", from, to).size());
+        Files.move(temp.resolve("COTAHIST_A2025.ZIP"), temp.resolve("offline.zip"));
+        assertTrue(source.quotes("SAPR11", from, to).isEmpty());
+    }
+
     @Test void readsOfficialFixedWidthCloseWithoutInventingMissingPrices() throws Exception {
         writeArchive(2025, "SAPR11", "20251021", "0000000042321");
         var source = new CotahistArchiveService(temp.toString());

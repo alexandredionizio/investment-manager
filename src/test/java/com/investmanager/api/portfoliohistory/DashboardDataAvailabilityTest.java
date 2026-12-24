@@ -297,6 +297,32 @@ class DashboardDataAvailabilityTest {
         verify(incomeRepository, never()).save(any());
     }
 
+    @Test
+    void recalculatesEveryPointWithCorrectedPricesAndEquivalentSplitAdjustedUnits() {
+        try (var trace = org.slf4j.MDC.putCloseable("dashboard", java.util.UUID.randomUUID().toString())) {
+            asset.setType(com.investmanager.api.asset.AssetType.ETF);
+            activity(buy(first));
+            prices(new HistoricalQuote(first, BigDecimal.TEN), new HistoricalQuote(end, new BigDecimal("11")));
+            var reference = returns.getReturns(1L, 10L, PortfolioHistoryPeriod.ALL, null, null, end);
+            assertThat(reference.points()).hasSize(2);
+            assertThat(reference.points().getFirst().dailyReturn()).isEqualByComparingTo("0");
+            assertThat(reference.points().getLast().dailyReturn()).isEqualByComparingTo("0.1");
+            // The ledger has BUY/SELL only. Compare equivalent units after a 2:1 adjustment.
+            activity(new Transaction(portfolio, asset, TransactionType.BUY, new BigDecimal("200"), new BigDecimal("5"), first));
+            prices(new HistoricalQuote(first, new BigDecimal("5")), new HistoricalQuote(end, new BigDecimal("5.50")));
+            assertThat(returns.getReturns(1L, 10L, PortfolioHistoryPeriod.ALL, null, null, end)).isEqualTo(reference);
+            prices(new HistoricalQuote(first, new BigDecimal("5")), new HistoricalQuote(end, new BigDecimal("6")));
+            assertThat(returns.getReturns(1L, 10L, PortfolioHistoryPeriod.ALL, null, null, end).totalReturn())
+                    .isEqualByComparingTo("0.2");
+            activity();
+            assertThat(returns.getReturns(1L, 10L, PortfolioHistoryPeriod.ALL, null, null, end).points()).isEmpty();
+            assertThatThrownBy(() -> returns.getReturns(1L, 11L, PortfolioHistoryPeriod.ALL, null, null, end))
+                    .isInstanceOf(PortfolioNotFoundException.class);
+            assertThatThrownBy(() -> returns.getReturns(2L, 10L, PortfolioHistoryPeriod.ALL, null, null, end))
+                    .isInstanceOf(PortfolioNotFoundException.class);
+        }
+    }
+
     private Transaction buy(LocalDate date) {
         return new Transaction(portfolio, asset, TransactionType.BUY, new BigDecimal("100"), BigDecimal.TEN, date);
     }

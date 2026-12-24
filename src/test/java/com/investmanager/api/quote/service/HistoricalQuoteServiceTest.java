@@ -59,6 +59,38 @@ class HistoricalQuoteServiceTest {
     }
 
     @Test
+    void aSingleRollingSeriesComplementsBothHistoriesWithoutOverwritingB3OrLeakingFuturePrices() {
+        var today = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo"));
+        var archives = org.mockito.Mockito.mock(CotahistArchiveService.class);
+        var cache = org.mockito.Mockito.mock(com.investmanager.api.shared.integration.MarketDataCache.class);
+        var values = new java.util.HashMap<String,String>();
+        when(cache.get(org.mockito.ArgumentMatchers.anyString())).thenAnswer(i -> values.get(i.<String>getArgument(0)));
+        org.mockito.Mockito.doAnswer(i -> {
+            values.put(i.getArgument(0), i.getArgument(1)); return null;
+        }).when(cache).put(org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any());
+        var service = new HistoricalQuoteService(brapiClient, new BrapiHistoricalQuoteMapper(),
+                new BrapiHistoricalRangeMapper(), quoteSupport, cache,
+                new com.investmanager.api.shared.integration.IntegrationProperties(), archives);
+        var b3 = new HistoricalQuote(today.minusDays(9), new BigDecimal("42.26"));
+        when(archives.quotes(org.mockito.ArgumentMatchers.eq("ITUB4"), org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.any()))
+                .thenReturn(List.of(b3));
+        int boundary = (int) java.time.temporal.ChronoUnit.DAYS.between(today.minusMonths(3), today);
+        var prices = List.of(boundary, 10, 9, 8, 1, 0).stream().map(days -> new BrapiHistoricalPrice(
+                today.minusDays(days).atStartOfDay(java.time.ZoneId.of("America/Sao_Paulo")).toEpochSecond(),
+                null, null, null, BigDecimal.TEN, null, BigDecimal.ONE)).toList();
+        when(brapiClient.getHistoricalQuotes("ITUB4","3mo","1d")).thenReturn(new BrapiHistoricalResponse(
+                List.of(new BrapiHistoricalResult("ITUB4", "ITUB4", false, new BrapiHistoricalData("1d","3mo",prices))), null, null));
+        for (var from : List.of(today.minusYears(1), today.minusYears(6), today.minusDays(9))) {
+            var result = service.getHistoricalQuotes("ITUB4", from, today.minusDays(1), PortfolioHistoryGranularity.DAILY);
+            assertEquals(b3, result.get(result.size() - 3));
+            assertEquals(today.minusDays(1), result.getLast().date());
+            assertEquals(BigDecimal.TEN, result.getLast().closePrice());
+            assertEquals(from.equals(b3.date()) ? 3 : 5, result.size());
+        }
+        verify(brapiClient).getHistoricalQuotes("ITUB4", "3mo", "1d");
+    }
+
+    @Test
     void shouldReturnHistoricalQuotes() {
 
         BrapiHistoricalPrice price =
@@ -106,14 +138,10 @@ class HistoricalQuoteServiceTest {
     @Test
     void shouldReturnHistoricalQuotesForCustomPeriod() {
 
-        LocalDate startDate =
-                LocalDate.of(2026, 9, 1);
-
-        LocalDate endDate =
-                LocalDate.of(2026, 9, 18);
-
-        BrapiHistoricalPrice price =
-                createHistoricalPrice();
+        LocalDate endDate = LocalDate.now(java.time.ZoneId.of("America/Sao_Paulo")).minusDays(1);
+        LocalDate startDate = endDate.minusDays(17);
+        var price = new BrapiHistoricalPrice(endDate.atStartOfDay(java.time.ZoneId.of("America/Sao_Paulo")).toEpochSecond(),
+                null, null, null, new BigDecimal("42.26"), null, null);
 
         BrapiHistoricalResponse response =
                 createHistoricalResponse(
@@ -139,7 +167,7 @@ class HistoricalQuoteServiceTest {
         assertEquals(1, quotes.size());
 
         assertEquals(
-                LocalDate.of(2026, 9, 18),
+                endDate,
                 quotes.getFirst().date()
         );
 
@@ -248,7 +276,6 @@ class HistoricalQuoteServiceTest {
         CotahistArchiveService archives = org.mockito.Mockito.mock(CotahistArchiveService.class);
         var start = LocalDate.of(2025, 11, 9);
         var end = LocalDate.of(2026, 11, 16);
-        org.mockito.Mockito.when(archives.coversRequiredYears(start, end)).thenReturn(true);
         org.mockito.Mockito.when(archives.quotes("SAPR11", start, end)).thenReturn(List.of(
                 new HistoricalQuote(LocalDate.of(2025, 11, 10), new BigDecimal("35.00")),
                 new HistoricalQuote(LocalDate.of(2026, 11, 16), new BigDecimal("44.00"))));
@@ -265,7 +292,6 @@ class HistoricalQuoteServiceTest {
         CotahistArchiveService archives = org.mockito.Mockito.mock(CotahistArchiveService.class);
         var start = LocalDate.of(2025, 11, 9);
         var end = LocalDate.of(2026, 11, 16);
-        org.mockito.Mockito.when(archives.coversRequiredYears(start, end)).thenReturn(true);
         org.mockito.Mockito.when(archives.quotes("SAPR11", start, end)).thenReturn(List.of(
                 new HistoricalQuote(LocalDate.of(2026, 11, 5), new BigDecimal("44.00"))));
         org.mockito.Mockito.when(brapiClient.getHistoricalQuotes("SAPR11", "3mo", "1d"))

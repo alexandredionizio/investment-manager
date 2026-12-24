@@ -37,20 +37,26 @@ public class PositionValuationService {
     }
     public List<PositionValuationResponse> evaluate(Long portfolioId,Long userId) {
         // Authorization and stabilized accounting remain in PositionService.
-        return positions.calculatePositions(portfolioId,userId).stream().filter(p->p.quantity().signum()>0)
-                .map(p->evaluate(portfolioId,p)).toList();
+        var open = positions.calculatePositions(portfolioId,userId).stream().filter(p->p.quantity().signum()>0).toList();
+        if (open.isEmpty()) return List.of();
+        var byId = assets.findAllById(open.stream().map(PositionResponse::assetId).toList()).stream()
+                .collect(java.util.stream.Collectors.toMap(Asset::getId, java.util.function.Function.identity()));
+        stocks.prepare(byId.values().stream().filter(a -> a.getType() == AssetType.STOCK
+                || a.getType() == AssetType.FII || a.getType() == AssetType.ETF).map(Asset::getTicker).toList());
+        return open.stream().map(p -> evaluate(portfolioId,p,byId.get(p.assetId()))).toList();
     }
-    private PositionValuationResponse evaluate(Long portfolioId,PositionResponse p) {
-        Asset asset=assets.findById(p.assetId()).orElseThrow();
+    private PositionValuationResponse evaluate(Long portfolioId,PositionResponse p,Asset asset) {
+        if (asset == null) throw new java.util.NoSuchElementException();
         try {
             return switch(asset.getType()) {
                 case CRYPTO -> market(p,asset.getType(),crypto.quote(asset.getTicker()));
                 case TREASURE -> treasury(portfolioId,p);
                 case FIXED_INCOME -> fixed(portfolioId,p);
                 default -> {
-                    BigDecimal price=stocks.getCurrentPrice(asset.getTicker());
-                    yield PositionValuationResponse.valued(p,asset.getType(),price,p.quantity().multiply(price),
-                            "MARKET",null,"Brapi",null,null);
+                    var quote = stocks.valuation(asset.getTicker());
+                    String note = quote.stale() ? "Cotação defasada. Falha ao atualizar o preço." : null;
+                    yield PositionValuationResponse.valued(p,asset.getType(),quote.price(),p.quantity().multiply(quote.price()),
+                            "MARKET",quote.referenceTime(),"Brapi",note,null);
                 }
             };
         } catch(ValuationUnavailableException | UnsupportedAssetQuoteException | QuoteNotFoundException e) {

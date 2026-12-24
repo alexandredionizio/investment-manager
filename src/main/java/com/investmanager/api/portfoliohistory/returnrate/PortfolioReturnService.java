@@ -22,6 +22,8 @@ import com.investmanager.api.quote.service.HistoricalQuoteService;
 import com.investmanager.api.transaction.Transaction;
 import com.investmanager.api.transaction.repository.TransactionRepository;
 import org.springframework.stereotype.Service;
+import com.investmanager.api.shared.integration.InFlight;
+import com.investmanager.api.shared.integration.IntegrationBudgetFilter;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -37,6 +39,9 @@ public class PortfolioReturnService {
     private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(PortfolioReturnService.class);
 
     private static final int QUOTE_LOOKBACK_DAYS = 7;
+    private record Opening(String trace, Long portfolio, Long user, PortfolioHistoryPeriod period,
+                           LocalDate from, LocalDate to, LocalDate end) {}
+    private final InFlight<Opening, PortfolioReturnResponse> openings = new InFlight<>();
 
     private final PortfolioRepository portfolioRepository;
     private final TransactionRepository transactionRepository;
@@ -111,7 +116,13 @@ public class PortfolioReturnService {
             LocalDate customEndDate,
             LocalDate endDate) {
 
-        return getReturnsForClass(portfolioId, userId, period, customStartDate, customEndDate, endDate, null);
+        // The comparison and card share only an overlapping calculation in the same opening.
+        String trace = IntegrationBudgetFilter.trace();
+        if (trace == null) return getReturnsForClass(portfolioId, userId, period, customStartDate, customEndDate, endDate, null);
+        validatePortfolioOwnership(portfolioId, userId);
+        var key = new Opening(trace, portfolioId, userId, period, customStartDate, customEndDate, endDate);
+        return openings.load(key, Long.MAX_VALUE, () -> calculateReturns(portfolioId, userId, period,
+                customStartDate, customEndDate, endDate, null, null));
     }
 
     public PortfolioReturnResponse getReturnsForClass(
@@ -144,13 +155,15 @@ public class PortfolioReturnService {
             LocalDate customStartDate, LocalDate customEndDate,
             LocalDate endDate, AssetType assetClass, Long assetId) {
 
+        validatePortfolioOwnership(portfolioId, userId);
+        return calculateReturns(portfolioId, userId, period, customStartDate, customEndDate, endDate, assetClass, assetId);
+    }
+
+    private PortfolioReturnResponse calculateReturns(
+            Long portfolioId, Long userId, PortfolioHistoryPeriod period,
+            LocalDate customStartDate, LocalDate customEndDate,
+            LocalDate endDate, AssetType assetClass, Long assetId) {
         long requestStarted = System.nanoTime();
-
-        validatePortfolioOwnership(
-                portfolioId,
-                userId
-        );
-
         List<Transaction> transactions =
                 transactionRepository
                         .findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(
@@ -335,10 +348,11 @@ public class PortfolioReturnService {
 
         BigDecimal totalReturn = accumulatedReturn.value();
         long completed = System.nanoTime();
-        log.info("portfolioReturnTiming period={} points={} preparationMs={} quotesMs={} calculationMs={} totalMs={}",
+        log.info("portfolioReturnTiming period={} points={} preparationMs={} quotesMs={} calculationMs={} totalMs={} trace={} from={} to={}",
                 period, points.size(), (quotesStarted - requestStarted) / 1_000_000,
                 (calculationStarted - quotesStarted) / 1_000_000,
-                (completed - calculationStarted) / 1_000_000, (completed - requestStarted) / 1_000_000);
+                (completed - calculationStarted) / 1_000_000, (completed - requestStarted) / 1_000_000,
+                IntegrationBudgetFilter.trace(), effectiveStartDate, confirmedEnd);
 
         return new PortfolioReturnResponse(
                 portfolioId,

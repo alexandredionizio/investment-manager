@@ -89,6 +89,25 @@ class MarketDataCacheTest {
         doThrow(new DataAccessResourceFailureException("offline")).when(values).set(anyString(),anyString(),any(Duration.class));
         assertThat(new QuoteService(provider,new MarketDataCache(broken),support,properties).getCurrentPrice("TEST11")).isEqualByComparingTo("10");
     }
+    @Test void redisFailureDuringMultiGetBypassesSubsequentTimeoutsOnlyForThisRequest() {
+        var broken = mock(StringRedisTemplate.class);
+        var cache = new MarketDataCache(broken);
+        when(broken.opsForValue()).thenThrow(new DataAccessResourceFailureException("offline"));
+        var scope = new org.springframework.web.context.request.ServletRequestAttributes(
+                new org.springframework.mock.web.MockHttpServletRequest());
+        org.springframework.web.context.request.RequestContextHolder.setRequestAttributes(scope);
+        try {
+            cache.prefetch(java.util.List.of("a", "b"));
+            assertThat(cache.get("a")).isNull();
+            cache.put("a","10",Duration.ofSeconds(1));
+            verify(broken).opsForValue();
+        } finally {
+            org.springframework.web.context.request.RequestContextHolder.resetRequestAttributes();
+        }
+        assertThat(cache.get("a")).isNull();
+        verify(broken, times(2)).opsForValue();
+    }
+
     @Test void cacheProgrammingErrorsAreNotSilenced() {
         var broken=mock(StringRedisTemplate.class);
         when(broken.opsForValue()).thenThrow(new InvalidDataAccessApiUsageException("bug"));

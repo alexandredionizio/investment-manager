@@ -33,8 +33,13 @@ class PositionValuationServiceTest {
     final LocalDate today=LocalDate.of(2026,11,8);
     final Clock clock=Clock.fixed(Instant.parse("2026-11-08T12:00:00Z"),ZoneId.of("America/Sao_Paulo"));
     final PositionValuationService service=new PositionValuationService(positions,assets,stocks,crypto,treasury,contracts,fixed,transactions,incomes,clock);
+    final Map<Long, Asset> registered = new HashMap<>();
     Asset asset(AssetType type,String ticker,long id) {
-        Asset a=new Asset();a.setType(type);a.setTicker(ticker);when(assets.findById(id)).thenReturn(Optional.of(a));return a;
+        Asset a=new Asset();a.setType(type);a.setTicker(ticker);
+        org.springframework.test.util.ReflectionTestUtils.setField(a, "id", id);
+        registered.put(id, a);
+        doAnswer(inv -> inv.<List<Long>>getArgument(0).stream().map(registered::get).toList()).when(assets).findAllById(any());
+        return a;
     }
     PositionResponse position(long id,String ticker,String quantity,String cost) {
         return new PositionResponse(id,ticker,new BigDecimal(quantity),BigDecimal.TEN,new BigDecimal(cost));
@@ -42,10 +47,12 @@ class PositionValuationServiceTest {
     @Test void failureInOnePositionPreservesOtherPricesAndAllCosts() {
         asset(AssetType.STOCK,"TEST11",1);asset(AssetType.CRYPTO,"BTC",2);
         when(positions.calculatePositions(1L,7L)).thenReturn(List.of(position(1,"TEST11","10","100"),position(2,"BTC","0.00000123","30")));
-        when(stocks.getCurrentPrice("TEST11")).thenReturn(new BigDecimal("12"));
+        when(stocks.valuation("TEST11")).thenReturn(new QuoteService.Snapshot(new BigDecimal("12"),clock.instant(),clock.instant(),false));
         when(crypto.quote("BTC")).thenThrow(new ExternalIntegrationException(503,"test"));
         var result=service.evaluate(1L,7L);
         assertThat(result.get(0).currentValue()).isEqualByComparingTo("120");
+        verify(assets).findAllById(List.of(1L,2L));
+        verify(assets,never()).findById(anyLong());
         assertThat(result.get(1).currentValue()).isNull();assertThat(result.get(1).totalCost()).isEqualByComparingTo("30");
         assertThat(result.get(1).quantity()).isEqualByComparingTo("0.00000123");
         verifyNoInteractions(transactions,incomes);

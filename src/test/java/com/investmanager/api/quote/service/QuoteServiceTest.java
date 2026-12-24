@@ -55,6 +55,21 @@ public class QuoteServiceTest {
     }
 
     @Test
+    void onlyValuationMayRecoverADatedPriceWhenRefreshFails() {
+        var time = java.time.Instant.now().minusSeconds(7200);
+        when(valueOperations.get("quote:brl:last:PETR4")).thenReturn("12.34;" + time + ";" + time);
+        when(brapiClient.getQuote("PETR4")).thenThrow(
+                new com.investmanager.api.shared.integration.ExternalIntegrationException(503,"timeout"));
+        var snapshot = quoteService.valuation("PETR4");
+        assertEquals(time, snapshot.referenceTime());
+        assertEquals(new BigDecimal("12.34"), snapshot.price());
+        org.junit.jupiter.api.Assertions.assertTrue(snapshot.stale());
+        assertThrows(com.investmanager.api.shared.integration.ExternalIntegrationException.class,
+                () -> quoteService.getCurrentPrice("PETR4"));
+        verify(valueOperations, never()).set(anyString(), anyString(), any(Duration.class));
+    }
+
+    @Test
     void shouldReturnCurrentPrice() {
 
         BrapiQuoteData data = new BrapiQuoteData(

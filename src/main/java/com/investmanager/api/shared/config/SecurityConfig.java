@@ -104,6 +104,7 @@ public class SecurityConfig {
 
         configuration.setAllowedHeaders(List.of(
                 "Authorization",
+                "X-Dashboard-Trace",
                 "Content-Type"
         ));
 

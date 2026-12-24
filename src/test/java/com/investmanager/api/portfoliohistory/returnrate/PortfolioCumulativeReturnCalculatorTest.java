@@ -33,6 +33,18 @@ class PortfolioCumulativeReturnCalculatorTest {
     }
 
     @Test
+    void exactProductDecidesMidpointsAndNegativeMultipliersReverseBounds() {
+        var accumulator = new PortfolioCumulativeReturnCalculator.Accumulator();
+        var exact = BigDecimal.ONE;
+        for (String rate : List.of("0.000000000049999999999999999999", "-2.3", "0.02", "-1", "2")) {
+            var daily = new BigDecimal(rate);
+            accumulator.add(daily);
+            exact = exact.multiply(BigDecimal.ONE.add(daily));
+            assertEquals(exact.subtract(BigDecimal.ONE).setScale(10, java.math.RoundingMode.HALF_UP), accumulator.value());
+        }
+    }
+
+    @Test
     void shouldReturnZeroWhenThereAreNoReturns() {
         BigDecimal result = calculator.calculate(List.of());
 
