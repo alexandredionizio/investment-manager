@@ -332,6 +332,14 @@ e a transação não é persistida.
 - A carteira é a raiz do ownership para transações, proventos e posições.
 - Tentativas de acessar recursos de outra carteira são tratadas como recurso não encontrado.
 
+## Documentação funcional e técnica
+
+A documentação da IM-068 apresenta os fluxos do investidor, a arquitetura da aplicação e o comportamento do painel quando faltam dados de mercado.
+
+- [Guia funcional e técnico em PDF](docs/arquitetura/Investment_Manager_Guia.pdf)
+- [Diagramas UML editáveis em Draw.io](docs/arquitetura/Investment_Manager_Diagramas.drawio)
+- [Índice da documentação de arquitetura](docs/arquitetura/README.md)
+
 ## Documentação da API
 
 A API possui documentação interativa utilizando OpenAPI e Swagger UI através do SpringDoc.
