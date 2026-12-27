@@ -49,9 +49,9 @@ public class HistoricalAssetQuoteService {
             return quotesInternal(portfolioId, asset, transactions, from, to, granularity);
         } catch (RuntimeException failure) {
             // Operational context stays server-side. No user IDs, tokens or provider payloads.
-            log.warn("historicalQuoteFailure asset={} type={} from={} to={} exception={} reason={}",
+            log.warn("historicalQuoteFailure asset={} type={} from={} to={} exception={}",
                     asset.getTicker(), asset.getType(), from, to,
-                    failure.getClass().getSimpleName(), failure.getMessage());
+                    failure.getClass().getSimpleName());
             throw failure;
         }
     }

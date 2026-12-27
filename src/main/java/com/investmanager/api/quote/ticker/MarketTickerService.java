@@ -47,7 +47,11 @@ public class MarketTickerService {
     }
 
     // Shared across portfolios/users. No portfolio writes or persistence transactions.
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.investmanager.api.quote.market.DashboardMarket market;
+
     public MarketTickerResponse getTicker() {
+        if (market != null && market.tickerEnabled()) return market.ticker(SYMBOLS);
         if (clock.instant().isBefore(expiresAt)) return snapshot;
         if (!refreshLock.tryLock()) return snapshot != null ? snapshot : new MarketTickerResponse(List.of(), clock.instant());
         try {

@@ -18,6 +18,23 @@ public class CotahistQuoteStore {
 
     public record StoredQuotes(long stamp, long size, TreeMap<LocalDate, BigDecimal> prices) {}
 
+    /** Positive market evidence for a cold start from existing imports, without loading prices. */
+    public java.util.List<LocalDate> sessions(int year, Long stamp, Long size) {
+        String query = """
+                SELECT DISTINCT q.quote_date FROM cotahist_quotes q
+                JOIN cotahist_imports i ON i.id = q.import_id
+                WHERE i.archive_year = ? AND q.close_price > 0
+                """;
+        if (stamp == null) return jdbc.queryForList(query, LocalDate.class, year);
+        return jdbc.queryForList(query + " AND i.archive_stamp = ? AND i.archive_size = ?",
+                LocalDate.class, year, stamp, size);
+    }
+
+    public java.util.List<Integer> yearsBefore(int year) {
+        return jdbc.queryForList("SELECT DISTINCT archive_year FROM cotahist_imports WHERE archive_year < ?",
+                Integer.class, year);
+    }
+
     public boolean hasYear(int year) {
         return Boolean.TRUE.equals(jdbc.queryForObject(
                 "SELECT EXISTS (SELECT 1 FROM cotahist_imports WHERE archive_year = ?)", Boolean.class, year));

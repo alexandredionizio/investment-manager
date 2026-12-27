@@ -1,0 +1,139 @@
+{
+  "stocks": [
+    {
+      "stock": "ABCB4",
+      "close": 23.61,
+      "subType": "stock"
+    },
+    {
+      "stock": "ALZR11",
+      "close": 9.85,
+      "subType": "fii"
+    },
+    {
+      "stock": "BBAS3",
+      "close": 14.44,
+      "subType": "stock"
+    },
+    {
+      "stock": "BBDC3",
+      "close": 13.07,
+      "subType": "stock"
+    },
+    {
+      "stock": "BBSE3",
+      "close": 36.26,
+      "subType": "stock"
+    },
+    {
+      "stock": "BITH11",
+      "close": 59.89,
+      "subType": "etf"
+    },
+    {
+      "stock": "CLIN11",
+      "close": 81.49,
+      "subType": "fii"
+    },
+    {
+      "stock": "CMIG4",
+      "close": 10.87,
+      "subType": "stock"
+    },
+    {
+      "stock": "EGIE3",
+      "close": 26.19,
+      "subType": "stock"
+    },
+    {
+      "stock": "HASH11",
+      "close": 35.0,
+      "subType": "etf"
+    },
+    {
+      "stock": "HGLG11",
+      "close": 148.72,
+      "subType": "fii"
+    },
+    {
+      "stock": "HGRE11",
+      "close": 110.89,
+      "subType": "fii"
+    },
+    {
+      "stock": "HSLG11",
+      "close": 79.99,
+      "subType": "fii"
+    },
+    {
+      "stock": "ISAE4",
+      "close": 25.9,
+      "subType": "stock"
+    },
+    {
+      "stock": "ITSA4",
+      "close": 12.82,
+      "subType": "stock"
+    },
+    {
+      "stock": "IVVB11",
+      "close": 470.5,
+      "subType": "etf"
+    },
+    {
+      "stock": "KNRI11",
+      "close": 157.96,
+      "subType": "fii"
+    },
+    {
+      "stock": "KNSC11",
+      "close": 8.43,
+      "subType": "fii"
+    },
+    {
+      "stock": "MCCI11",
+      "close": 89.64,
+      "subType": "fii"
+    },
+    {
+      "stock": "PETR4",
+      "close": 41.04,
+      "subType": "stock"
+    },
+    {
+      "stock": "PSSA3",
+      "close": 40.32,
+      "subType": "stock"
+    },
+    {
+      "stock": "SAPR11",
+      "close": 34.05,
+      "subType": "unit"
+    },
+    {
+      "stock": "TAEE11",
+      "close": 38.96,
+      "subType": "unit"
+    },
+    {
+      "stock": "TRXF11",
+      "close": 47.65,
+      "subType": "fii"
+    },
+    {
+      "stock": "VALE3",
+      "close": 55.1,
+      "subType": "stock"
+    },
+    {
+      "stock": "VGIR11",
+      "close": 7.99,
+      "subType": "fii"
+    },
+    {
+      "stock": "WRLD11",
+      "close": 153.91,
+      "subType": "etf"
+    }
+  ]
+}

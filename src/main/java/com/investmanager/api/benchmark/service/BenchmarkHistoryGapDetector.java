@@ -6,7 +6,6 @@ import com.investmanager.api.benchmark.model.BenchmarkType;
 import com.investmanager.api.benchmark.repository.BenchmarkQuoteRepository;
 import com.investmanager.api.shared.integration.ExternalIntegrationException;
 
-import java.time.DayOfWeek;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.TreeMap;
@@ -15,6 +14,7 @@ import java.util.function.BiFunction;
 /** Identifies candidate gaps; publication dates are confirmed independently for each provider. */
 final class BenchmarkHistoryGapDetector {
     private final BenchmarkQuoteRepository repository;
+    private final BenchmarkCalendar calendar = new BenchmarkCalendar();
 
     BenchmarkHistoryGapDetector(BenchmarkQuoteRepository repository) {
         this.repository = repository;
@@ -41,7 +41,8 @@ final class BenchmarkHistoryGapDetector {
             if (previous != null) {
                 LocalDate gapStart = previous.plusDays(1).isBefore(start) ? start : previous.plusDays(1);
                 LocalDate gapEnd = date.minusDays(1).isAfter(end) ? end : date.minusDays(1);
-                if (hasWeekday(gapStart, gapEnd)) {
+                if (!gapStart.isAfter(gapEnd) && gapStart.datesUntil(gapEnd.plusDays(1))
+                        .anyMatch(day -> calendar.expected(benchmark, day))) {
                     if (verificationStart == null) verificationStart = previous;
                     verificationEnd = date;
                 }
@@ -65,21 +66,22 @@ final class BenchmarkHistoryGapDetector {
         return stored.subMap(start, true, end, true).values().stream().toList();
     }
 
-    static java.util.SortedSet<LocalDate> candidateQuarters(LocalDate start, LocalDate end,
-                                                           java.util.Set<LocalDate> storedDates) {
-        var quarters = new java.util.TreeSet<LocalDate>();
-        for (LocalDate date = start; !date.isAfter(end); date = date.plusDays(1)) {
-            if (hasWeekday(date, date) && !storedDates.contains(date))
-                quarters.add(LocalDate.of(date.getYear(), ((date.getMonthValue() - 1) / 3) * 3 + 1, 1));
-        }
-        return quarters;
-    }
+    record Coverage(java.util.SortedMap<LocalDate, List<LocalDate>> gaps, int avoided) {}
 
-    private static boolean hasWeekday(LocalDate start, LocalDate end) {
+    static Coverage coverage(BenchmarkType type, LocalDate start, LocalDate end,
+                             java.util.Set<LocalDate> storedDates, BenchmarkCalendar calendar) {
+        var quarters = new TreeMap<LocalDate, List<LocalDate>>();
+        var weekdayCandidates = new java.util.HashSet<LocalDate>();
         for (LocalDate date = start; !date.isAfter(end); date = date.plusDays(1)) {
-            if (date.getDayOfWeek() != DayOfWeek.SATURDAY && date.getDayOfWeek() != DayOfWeek.SUNDAY) return true;
+            if (storedDates.contains(date)) continue;
+            var quarter = LocalDate.of(date.getYear(), ((date.getMonthValue() - 1) / 3) * 3 + 1, 1);
+            // Compare with the former weekday heuristic for telemetry only.
+            if (date.getDayOfWeek().getValue() <= 5) weekdayCandidates.add(quarter);
+            if (calendar.expected(type, date))
+                quarters.computeIfAbsent(quarter, ignored -> new java.util.ArrayList<>()).add(date);
         }
-        return false;
+        weekdayCandidates.removeAll(quarters.keySet());
+        return new Coverage(quarters, weekdayCandidates.size());
     }
 
     private static TreeMap<LocalDate, BenchmarkQuote> index(BenchmarkType benchmark, List<BenchmarkQuote> quotes) {

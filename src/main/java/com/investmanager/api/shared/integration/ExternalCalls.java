@@ -25,7 +25,17 @@ public class ExternalCalls {
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private final Map<String, Semaphore> gates;
     private final IntegrationProperties properties;
+    private final BrapiQuota quota;
+    private final Clock clock;
+
     public ExternalCalls(IntegrationProperties properties) {
+        this(properties, new BrapiQuota(null, Clock.systemUTC(), 300), Clock.systemUTC());
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ExternalCalls(IntegrationProperties properties, BrapiQuota quota, Clock clock) {
+        this.quota = quota;
+        this.clock = clock;
         this.properties = properties;
         gates = Map.of("brapi", new Semaphore(properties.getBrapi().getMaxConcurrent(), true),
                 "bcb", new Semaphore(properties.getBcb().getMaxConcurrent(), true),
@@ -43,6 +53,7 @@ public class ExternalCalls {
         String category = "none";
         Future<T> task = null;
         try {
+            if ("brapi".equals(provider)) quota.check();
             if (remaining <= 0) throw new ExternalIntegrationException(504, "request_budget");
             long deadline = started + remaining;
             task = workers.submit(() -> attempt(provider, operation, policy, deadline, attempts, request));
@@ -85,15 +96,26 @@ public class ExternalCalls {
             try {
                 if (Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline)
                     throw new ExternalIntegrationException(504, "operation_timeout");
-                attempts.incrementAndGet();
-                return request.get();
+                boolean guarded = "brapi".equals(provider);
+                Instant lease = guarded ? quota.enter(policy.getOperationTimeoutMs()) : null;
+                T result;
+                try {
+                    if (Thread.currentThread().isInterrupted() || System.nanoTime() >= deadline)
+                        throw new ExternalIntegrationException(504, "operation_timeout");
+                    attempts.incrementAndGet();
+                    result = request.get();
+                } catch (RuntimeException error) {
+                    throw guarded ? quota.failure(lease, error) : error;
+                }
+                if (guarded) quota.success(lease);
+                return result;
             } catch (RuntimeException e) { failure = e; }
             finally { gate.release(); }
             if (number >= policy.getMaxAttempts() || !transientFailure(failure)) throw failure;
             long exponential = (long) Math.min(policy.getMaxBackoffMs(),
                     policy.getInitialBackoffMs() * Math.pow(2, Math.min(number - 1, 30)));
             long delay = ThreadLocalRandom.current().nextLong(Math.max(1, exponential / 2), Math.max(2, exponential + 1));
-            delay = Math.max(delay, retryAfterMillis(failure, Instant.now()));
+            delay = Math.max(delay, retryAfterMillis(failure, clock.instant()));
             if (TimeUnit.MILLISECONDS.toNanos(delay) >= deadline - System.nanoTime()) throw failure;
             log.info("integration={} operation={} attempt={} outcome=retry category={} delayMs={}",
                     provider, operation, number, classify(failure).category(), delay);
@@ -132,6 +154,9 @@ public class ExternalCalls {
         if (failure instanceof ExternalIntegrationException e) return e;
         if (failure instanceof RestClientResponseException http) {
             int status = http.getStatusCode().value();
+            if (status == 429 && http.getResponseHeaders() != null
+                    && http.getResponseHeaders().getFirst("X-Brapi-Concurrency-Limit") != null)
+                return new ExternalIntegrationException(503, "concurrency_limit");
             return new ExternalIntegrationException(status == 504 ? 504 : status == 429 || status == 502 || status == 503 ? 503 : 502,
                     "http_" + status);
         }

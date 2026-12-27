@@ -234,6 +234,34 @@ class DashboardDataAvailabilityTest {
     }
 
     @ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"true,true", "true,false", "false,true", "false,false"})
+    void comparisonRemainsHttp200WithEitherOrBothBenchmarksUnavailable(boolean rates, boolean index) throws Exception {
+        activity(buy(first));
+        prices(new HistoricalQuote(first, BigDecimal.TEN), new HistoricalQuote(end, new BigDecimal("11")));
+        if (rates) when(cdi.load(any(),any())).thenReturn(List.of(
+                new BenchmarkQuote(BenchmarkType.CDI, first.minusDays(2), new BigDecimal("0.05"))));
+        else when(cdi.load(any(),any())).thenThrow(
+                new com.investmanager.api.benchmark.exception.BenchmarkHistoryIncompleteException("pending"));
+        if (index) when(ibov.load(any(),any())).thenReturn(List.of(
+                new BenchmarkQuote(BenchmarkType.IBOV,first.minusDays(2),BigDecimal.TEN),
+                new BenchmarkQuote(BenchmarkType.IBOV,end,new BigDecimal("11"))));
+        else when(ibov.load(any(),any())).thenThrow(
+                new com.investmanager.api.shared.integration.ExternalIntegrationException(503, "offline"));
+        var mvc = MockMvcBuilders.standaloneSetup(new BenchmarkComparisonController(comparison))
+                .setControllerAdvice(new GlobalExceptionHandler()).build();
+        var response = mvc.perform(get("/api/v1/portfolios/1/benchmark-comparison")
+                .param("period","CUSTOM").param("startDate",first.toString()).param("endDate",end.toString())
+                .principal(new UsernamePasswordAuthenticationToken("10",null,List.of())))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].portfolioReturn").value(0))
+                .andExpect(jsonPath("$[1].portfolioReturn").value(0.1))
+                .andExpect(jsonPath("$[1].cdiStatus").value(rates ? "AVAILABLE" : "PENDING"))
+                .andExpect(jsonPath("$[1].ibovStatus").value(index ? "AVAILABLE" : "PROVIDER_UNAVAILABLE"));
+        if (!rates) response.andExpect(jsonPath("$[1].cdiReturn").value(org.hamcrest.Matchers.nullValue()));
+        if (!index) response.andExpect(jsonPath("$[1].ibovReturn").value(org.hamcrest.Matchers.nullValue()));
+    }
+
+    @ParameterizedTest
     @org.junit.jupiter.params.provider.CsvSource({"true,404", "false,404", "true,200", "false,200"})
     void sgsNoValuesDistinguishesEmptyHistoryFromContradictoryStoredCoverage(boolean cachedCdi, int providerStatus) throws Exception {
         activity(buy(first));
@@ -267,8 +295,16 @@ class DashboardDataAvailabilityTest {
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[1].portfolioReturn").value(0))
                 .andExpect(jsonPath("$[1].ibovReturn").value(0.1));
-        response.andExpect(content().string(org.hamcrest.Matchers.containsString("\"cdiReturn\":null")));
-        response.andExpect(jsonPath("$[*].cdiReturn", org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.nullValue())));
+        if (cachedCdi) {
+            // Even a contradictory upstream response cannot suppress a confirmed local publication.
+            response.andExpect(jsonPath("$[0].cdiReturn").value(0))
+                    .andExpect(jsonPath("$[1].cdiReturn").value(0.0005))
+                    .andExpect(jsonPath("$[1].cdiStatus").value("AVAILABLE"));
+        } else {
+            response.andExpect(content().string(org.hamcrest.Matchers.containsString("\"cdiReturn\":null")));
+            response.andExpect(jsonPath("$[*].cdiReturn", org.hamcrest.Matchers.everyItem(org.hamcrest.Matchers.nullValue())));
+            response.andExpect(jsonPath("$[0].cdiStatus").value("NO_BASE"));
+        }
         assertThat(fixture.rows).hasSize(cachedCdi ? 1 : 0);
         verifyNoInteractions(fixture.writer);
         if (cachedCdi) {
@@ -321,6 +357,67 @@ class DashboardDataAvailabilityTest {
             assertThatThrownBy(() -> returns.getReturns(2L, 10L, PortfolioHistoryPeriod.ALL, null, null, end))
                     .isInstanceOf(PortfolioNotFoundException.class);
         }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({
+            "2021-02-12,2021-02-17", "2022-02-25,2022-03-02", "2023-02-17,2023-02-22",
+            "2024-02-09,2024-02-14", "2025-02-28,2025-03-05", "2026-02-13,2026-02-18",
+            "2020-12-23,2020-12-28", "2020-12-30,2021-01-04", "2023-12-28,2024-01-02",
+            "2025-04-17,2025-04-22" })
+    void confirmedReturnsAcrossClosuresButNeverAcrossAMissingSession(LocalDate before, LocalDate after) {
+        asset.setType(com.investmanager.api.asset.AssetType.ETF);
+        activity(buy(before));
+        var opening = new HistoricalQuote(before, BigDecimal.TEN);
+        var resumed = new HistoricalQuote(after, new BigDecimal("11"));
+        var next = new HistoricalQuote(after.plusDays(1), new BigDecimal("11"));
+        prices(opening, resumed, next);
+        var period = PortfolioHistoryPeriod.ALL;
+        var result = returns.getReturns(1L,10L,period,null,null,next.date());
+        assertThat(result.incomplete()).isFalse();
+        assertThat(result.endDate()).isEqualTo(next.date());
+        assertThat(result.totalReturn()).isEqualByComparingTo("0.1");
+        assertThat(result.points()).anyMatch(point -> point.date().equals(after)
+                && point.dailyReturn().compareTo(new BigDecimal("0.1")) == 0);
+        assertThat(history.getHistory(1L,10L,period,null,null,next.date()).endDate()).isEqualTo(next.date());
+        prices(opening, next);
+        var truncated = returns.getReturns(1L,10L,period,null,null,next.date());
+        assertThat(truncated.incomplete()).isTrue();
+        assertThat(truncated.endDate()).isEqualTo(before);
+        assertThat(truncated.interruption().date()).isEqualTo(after);
+        assertThat(history.getHistory(1L,10L,period,null,null,next.date()).endDate()).isEqualTo(before);
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.CsvSource({"2020-03-11,2021-02-17", "2025-12-26,2026-02-18"})
+    void fullObservedDateSequenceContinuesAfterCarnival(LocalDate start, LocalDate reopening) throws Exception {
+        asset.setType(com.investmanager.api.asset.AssetType.STOCK);
+        activity(buy(start));
+        var last = LocalDate.of(2026,11,13);
+        var observations = new java.util.ArrayList<HistoricalQuote>();
+        for (String line : java.nio.file.Files.readAllLines(java.nio.file.Path.of("src/test/resources/im068/b3-sessions.txt"))) {
+            var parts = line.split(" ");
+            for (String ordinal : parts[1].split(",")) {
+                var date = LocalDate.ofYearDay(Integer.parseInt(parts[0]), Integer.parseInt(ordinal));
+                if (!date.isBefore(start)) observations.add(new HistoricalQuote(date, BigDecimal.TEN));
+            }
+        }
+        prices(observations.toArray(HistoricalQuote[]::new));
+        var result = returns.getReturns(1L,10L,PortfolioHistoryPeriod.ALL,null,null,last);
+        assertThat(result.endDate()).isEqualTo(last);
+        assertThat(result.points()).anyMatch(p -> p.date().equals(reopening));
+        assertThat(result.totalReturn()).isEqualByComparingTo(BigDecimal.ZERO);
+        assertThat(result.incomplete()).isFalse();
+    }
+
+    @Test void closedPositionDoesNotRequirePricesUntilReopening() {
+        asset.setType(com.investmanager.api.asset.AssetType.STOCK);
+        var start = LocalDate.of(2026,2,12);
+        var next = LocalDate.of(2026,2,20);
+        activity(buy(start), new Transaction(portfolio, asset, TransactionType.SELL,
+                new BigDecimal("100"), BigDecimal.TEN, start.plusDays(1)), buy(next));
+        prices(new HistoricalQuote(start,BigDecimal.TEN),new HistoricalQuote(next,BigDecimal.TEN));
+        assertThat(returns.getReturns(1L,10L,PortfolioHistoryPeriod.ALL,null,null,next).endDate()).isEqualTo(next);
     }
 
     private Transaction buy(LocalDate date) {

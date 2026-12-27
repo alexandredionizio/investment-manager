@@ -59,7 +59,14 @@ class AssetValuationIntegrationTest {
     private ValueOperations<String,String> cache;
     private Portfolio portfolio;
     private String token;
-    private final LocalDate first = LocalDate.now(ZoneId.of("America/Sao_Paulo")).with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)).minusWeeks(2);
+    private final LocalDate first = consecutiveSessions();
+
+    private static LocalDate consecutiveSessions() {
+        var calendar = new B3TradingCalendar();
+        var day = LocalDate.now(B3TradingCalendar.ZONE).minusWeeks(2);
+        while (!calendar.session(day) || !calendar.session(day.plusDays(1))) day = day.minusDays(1);
+        return day;
+    }
     private final JsonMapper json = JsonMapper.builder().build();
     private final String PERIOD = "?period=CUSTOM&startDate="+first+"&endDate="+first.plusDays(1);
 
@@ -73,7 +80,7 @@ class AssetValuationIntegrationTest {
         when(redis.opsForValue()).thenReturn(cache);
         when(provider.getQuote(anyString())).thenAnswer(inv -> quote(inv.getArgument(0), "BRL", "10"));
         when(provider.getHistoricalQuotes(anyString(), eq("3mo"), eq("1d")))
-                .thenAnswer(inv -> historical(inv.getArgument(0)));
+                .thenAnswer(inv -> historical(inv.getArgument(0), 2));
     }
 
     @ParameterizedTest @EnumSource(AssetType.class)
@@ -199,11 +206,24 @@ class AssetValuationIntegrationTest {
         return new BrapiQuoteResponse(List.of(new BrapiQuoteResult(symbol,symbol,
                 new BrapiQuoteData(symbol,currency,new BigDecimal(price),BigDecimal.ZERO))));
     }
-    private BrapiHistoricalResponse historical(String symbol) {
-        long timestamp=first.atStartOfDay(ZoneId.of("America/Sao_Paulo")).toEpochSecond();
+    @Test void absentSecondSessionMustNotProduceASecondPointOrAZeroReturn() throws Exception {
+        buy(asset("TEST11",AssetType.STOCK,"B3"),first);
+        doReturn(historical("TEST11", 1)).when(provider).getHistoricalQuotes("TEST11","3mo","1d");
+        var history = get(base()+"/history"+PERIOD,200);
+        assertThat(history.get("points").size()).isEqualTo(1);
+        assertThat(history.get("endDate").asString()).isEqualTo(first.toString());
+        var returns = get(base()+"/returns"+PERIOD,200);
+        assertThat(returns.get("incomplete").asBoolean()).isTrue();
+        assertThat(returns.get("interruption").get("date").asString()).isEqualTo(first.plusDays(1).toString());
+        assertThat(returns.get("totalReturn").isNull()).isTrue();
+    }
+
+    private BrapiHistoricalResponse historical(String symbol, int count) {
+        var prices = first.datesUntil(first.plusDays(count))
+                .map(day -> new BrapiHistoricalPrice(day.atStartOfDay(B3TradingCalendar.ZONE).toEpochSecond(),
+                        BigDecimal.TEN,BigDecimal.TEN,BigDecimal.TEN,BigDecimal.TEN,1L,BigDecimal.TEN))
+                .toList();
         return new BrapiHistoricalResponse(List.of(new BrapiHistoricalResult(symbol,symbol,false,
-                new BrapiHistoricalData("1d","1mo",List.of(new BrapiHistoricalPrice(
-                        timestamp,BigDecimal.TEN,BigDecimal.TEN,BigDecimal.TEN,BigDecimal.TEN,1L,BigDecimal.TEN))))),
-                "2026-09-02T15:00:00Z",0L);
+                new BrapiHistoricalData("1d","1mo",prices))), "2026-09-02T15:00:00Z",0L);
     }
 }

@@ -42,9 +42,26 @@ public class CotahistArchiveService {
 
     public CotahistArchiveService(String directory) { this(directory, null); }
 
+    private final B3TradingCalendar calendar;
+    private record Version(long stamp, long size) {}
+    private final Map<Integer, Version> versions = new HashMap<>();
+    private final Set<Integer> indexed = new java.util.HashSet<>();
+
+    public B3TradingCalendar calendar() { return calendar; }
+
     @org.springframework.beans.factory.annotation.Autowired
     public CotahistArchiveService(@Value("${investment.market-data.cotahist-directory:data/cotahist}") String directory,
-                                 CotahistQuoteStore store) {
+                                  CotahistQuoteStore store, java.time.Clock clock,
+                                  @Value("${investment.market.b3-events:}") String events) {
+        this(directory, store, new B3TradingCalendar(clock, events));
+    }
+
+    public CotahistArchiveService(String directory, CotahistQuoteStore store) {
+        this(directory, store, new B3TradingCalendar());
+    }
+
+    private CotahistArchiveService(String directory, CotahistQuoteStore store, B3TradingCalendar calendar) {
+        this.calendar = calendar;
         this.store = store;
         this.directory = Path.of(directory == null || directory.isBlank() ? "data/cotahist" : directory)
                 .toAbsolutePath().normalize();
@@ -69,6 +86,16 @@ public class CotahistArchiveService {
             try {
                 Long stamp = path == null ? null : Files.getLastModifiedTime(path).toMillis();
                 Long size = path == null ? null : Files.size(path);
+                if (stamp != null) {
+                    var version = new Version(stamp, size);
+                    if (!version.equals(versions.put(year, version))) {
+                        calendar.forget(year);
+                        indexed.remove(year);
+                    }
+                } else if (store == null) {
+                    calendar.forget(year);
+                    indexed.remove(year);
+                }
                 int archiveYear = year;
                 Set<String> missing = symbols.stream().filter(symbol -> {
                     CachedQuotes found = cached.get(new SymbolYear(symbol, archiveYear));
@@ -81,14 +108,21 @@ public class CotahistArchiveService {
                     continue;
                 }
                 if (store != null) {
-                    store.find(missing, year, stamp, size).forEach((symbol, saved) -> {
+                    var imports = store.find(missing, year, stamp, size);
+                    if (!imports.isEmpty() && !indexed.contains(year)) {
+                        calendar.observe(year, store.sessions(year, stamp, size));
+                        indexed.add(year);
+                    }
+                    imports.forEach((symbol, saved) -> {
                         cached.put(new SymbolYear(symbol, archiveYear),
                                 new CachedQuotes(saved.stamp(), saved.size(), saved.prices()));
+                        calendar.observe(archiveYear, saved.prices().keySet());
                         missing.remove(symbol);
                     });
                 }
                 if (missing.isEmpty() || path == null) continue;
                 var parsed = parse(path, year, missing);
+                indexed.add(year);
                 if (store != null) store.save(year, stamp, size, parsed);
                 parsed.forEach((symbol, prices) -> cached.put(new SymbolYear(symbol, archiveYear),
                         new CachedQuotes(stamp, size, prices)));
@@ -113,6 +147,46 @@ public class CotahistArchiveService {
             found.prices().subMap(from, true, to, true).forEach((date, price) -> merged.add(new HistoricalQuote(date, price)));
         }
         return List.copyOf(merged);
+    }
+
+    /** Last official observation across the year boundary, even before the new archive arrives. */
+    public synchronized Map<String, HistoricalQuote> latest(Collection<String> tickers, LocalDate from, LocalDate to) {
+        var remaining = new java.util.HashSet<>(tickers);
+        var result = new HashMap<String, HistoricalQuote>();
+        // Fast path for the current archive. Only discover older years for unresolved symbols.
+        var years = new java.util.TreeSet<Integer>(java.util.Comparator.reverseOrder());
+        years.add(to.getYear());
+        while (!years.isEmpty() && !remaining.isEmpty()) {
+            int year = years.pollFirst();
+            if (year < from.getYear() || year > to.getYear()) continue;
+            try {
+                prepare(remaining, LocalDate.of(year, 1, 1), LocalDate.of(year, 12, 31));
+                for (String symbol : remaining) {
+                    var stored = cached.get(new SymbolYear(symbol, year));
+                    if (stored == null) continue;
+                    var last = stored.prices().floorEntry(to);
+                    if (last != null && !last.getKey().isBefore(from))
+                        result.put(symbol, new HistoricalQuote(last.getKey(), last.getValue()));
+                }
+                remaining.removeAll(result.keySet());
+            } catch (ValuationUnavailableException invalid) {
+                // The archive failure was logged. Older confirmed prices remain eligible.
+            }
+            if (year == to.getYear() && !remaining.isEmpty() && year > from.getYear()) {
+                if (store != null) years.addAll(store.yearsBefore(year));
+                if (Files.isDirectory(directory)) {
+                    try (var files = Files.list(directory)) {
+                        files.map(p -> p.getFileName().toString())
+                                .filter(n -> n.matches("COTAHIST_A[0-9]{4}[.](ZIP|zip)"))
+                                .map(n -> Integer.parseInt(n.substring(10, 14)))
+                                .filter(y -> y < year).forEach(years::add);
+                    } catch (java.io.IOException failure) {
+                        log.warn("cotahistDirectoryUnavailable");
+                    }
+                }
+            }
+        }
+        return Map.copyOf(result);
     }
 
     private Path archivePath(int year) {
@@ -150,6 +224,8 @@ public class CotahistArchiveService {
     Map<String, TreeMap<LocalDate, BigDecimal>> parse(Path path, int year, Set<String> symbols) throws Exception {
         var result = new HashMap<String, TreeMap<LocalDate, BigDecimal>>();
         symbols.forEach(symbol -> result.put(symbol, new TreeMap<>()));
+        var sessions = new java.util.HashSet<LocalDate>();
+        String lastDay = null;
         try (var zip = new ZipFile(path.toFile())) {
             ZipEntry txt = findEntry(zip, year);
             if (txt == null) throw new IllegalArgumentException("COTAHIST ausente ou fora do limite");
@@ -178,6 +254,21 @@ public class CotahistArchiveService {
                         malformedOtherSymbols++;
                         continue;
                     }
+                    // Capture the market, even if the requested ticker did not trade.
+                    if (line.length() == 245 && line.startsWith("010", 24)
+                            && (lastDay == null || !line.startsWith(lastDay, 2))) {
+                        try {
+                            String day = line.substring(2, 10);
+                            var date = LocalDate.parse(day, B3_DATE);
+                            if (date.getYear() == year && Long.parseLong(line, 108, 121, 10) > 0
+                                    && Integer.parseInt(line, 210, 217, 10) > 0) {
+                                sessions.add(date);
+                                lastDay = day;
+                            }
+                        } catch (java.time.DateTimeException | NumberFormatException ignored) {
+                            // Target ticker validation remains strict below.
+                        }
+                    }
                     String symbol = line.substring(12, 24).trim().toUpperCase(Locale.ROOT);
                     var prices = result.get(symbol);
                     if (prices == null) {
@@ -203,6 +294,7 @@ public class CotahistArchiveService {
                     log.warn("cotahistIgnoredOtherSymbolRecords year={} count={}", year, malformedOtherSymbols);
             }
         }
+        calendar.observe(year, sessions);
         return result;
     }
 

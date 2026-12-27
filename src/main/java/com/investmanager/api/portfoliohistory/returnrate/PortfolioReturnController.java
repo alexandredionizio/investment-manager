@@ -105,10 +105,10 @@ public class PortfolioReturnController {
             try {
                 PortfolioReturnResponse value = portfolioReturnService.getReturnsForClass(
                         portfolioId, userId, period, null, null, LocalDate.now(), assetClass);
-                boolean available = value.totalReturn() != null;
+                boolean available = !value.incomplete() && value.totalReturn() != null;
                 result.add(new ClassReturnResponse(assetClass, available ? "AVAILABLE" : "UNAVAILABLE",
-                        value.totalReturn(), value.startDate(), value.endDate(),
-                        available ? null : "Sem histórico suficiente para calcular a rentabilidade desta classe."));
+                        available ? value.totalReturn() : null, value.startDate(), value.endDate(),
+                        available ? null : value.incomplete() ? "Histórico incompleto até " + value.endDate() : "Sem histórico suficiente para calcular a rentabilidade desta classe."));
             } catch (com.investmanager.api.portfolio.exception.PortfolioNotFoundException e) {
                 throw e;
             } catch (HistoricalQuoteUnavailableException | com.investmanager.api.valuation.ValuationUnavailableException e) {
@@ -134,11 +134,11 @@ public class PortfolioReturnController {
         try {
             PortfolioReturnResponse value = portfolioReturnService.getReturnsForAsset(
                     portfolioId, userId, period, null, null, LocalDate.now(), assetId);
-            boolean available = value.totalReturn() != null;
+            boolean available = !value.incomplete() && value.totalReturn() != null;
             return ResponseEntity.ok(new AssetReturnResponse(assetId,
-                    available ? "AVAILABLE" : "UNAVAILABLE", value.totalReturn(),
+                    available ? "AVAILABLE" : "UNAVAILABLE", available ? value.totalReturn() : null,
                     value.startDate(), value.endDate(),
-                    available ? null : "Sem histórico suficiente para este ativo."));
+                    available ? null : value.incomplete() ? "Histórico incompleto até " + value.endDate() : "Sem histórico suficiente para este ativo."));
         } catch (com.investmanager.api.portfolio.exception.PortfolioNotFoundException e) {
             throw e;
         } catch (HistoricalQuoteUnavailableException | com.investmanager.api.valuation.ValuationUnavailableException e) {

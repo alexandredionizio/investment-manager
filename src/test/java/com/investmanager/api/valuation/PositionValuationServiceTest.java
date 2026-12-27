@@ -57,6 +57,49 @@ class PositionValuationServiceTest {
         assertThat(result.get(1).quantity()).isEqualByComparingTo("0.00000123");
         verifyNoInteractions(transactions,incomes);
     }
+    @Test void undatedReferenceCannotBecomePrincipalOrProfit() {
+        asset(AssetType.ETF,"IVVB11",1);
+        when(positions.calculatePositions(1L,7L)).thenReturn(List.of(position(1,"IVVB11","3","100")));
+        when(stocks.valuation("IVVB11")).thenReturn(new QuoteService.Snapshot(
+                new BigDecimal("483.155"),null,clock.instant(),false));
+        var result = service.evaluate(1L,7L).getFirst();
+        assertThat(result.quoteStatus()).isEqualTo(PositionValuationResponse.QuoteStatus.INDICATIVE);
+        assertThat(result.indicative().value()).isEqualByComparingTo("1449.47");
+        assertThat(result.indicative().sessionDate()).isNull();
+        assertThat(result.currentValue()).isNull();
+        assertThat(result.profitLoss()).isNull();
+        assertThat(result.totalCost()).isEqualByComparingTo("100");
+    }
+
+    @Test void datedPriceIsTheOnlyBasisForOfficialProfitAndIndicativeIsSeparate() {
+        asset(AssetType.ETF,"IVVB11",1);
+        when(positions.calculatePositions(1L,7L)).thenReturn(List.of(position(1,"IVVB11","3","100")));
+        var market = mock(com.investmanager.api.quote.market.DashboardMarket.class);
+        org.springframework.test.util.ReflectionTestUtils.setField(service,"market",market);
+        when(stocks.supported("IVVB11")).thenReturn("IVVB11");
+        when(market.pricesEnabled()).thenReturn(true);
+        when(market.lastDue()).thenReturn(today.minusDays(2));
+        var alternative = new com.investmanager.api.quote.market.DashboardMarket.Alternative(
+                new BigDecimal("50.015"),"Brapi pública",clock.instant());
+        var stale = new com.investmanager.api.quote.market.DashboardMarket.Reference(
+                new BigDecimal("40"),"B3 COTAHIST",today.minusDays(5),null,alternative);
+        var fresh = new com.investmanager.api.quote.market.DashboardMarket.Reference(
+                new BigDecimal("41"),"B3 COTAHIST",today.minusDays(2),null);
+        when(market.references(any())).thenReturn(Map.of("IVVB11",stale)).thenReturn(Map.of("IVVB11",fresh))
+                .thenReturn(Map.of());
+        var result = service.evaluate(1L,7L).getFirst();
+        assertThat(result.quoteStatus()).isEqualTo(PositionValuationResponse.QuoteStatus.STALE);
+        assertThat(result.currentValue()).isEqualByComparingTo("120");
+        assertThat(result.profitLoss()).isEqualByComparingTo("20");
+        assertThat(result.indicative().value()).isEqualByComparingTo("150.05");
+        var current = service.evaluate(1L,7L).getFirst();
+        assertThat(current.quoteStatus()).isEqualTo(PositionValuationResponse.QuoteStatus.CURRENT);
+        assertThat(current.indicative()).isNull();
+        assertThat(service.evaluate(1L,7L).getFirst().quoteStatus())
+                .isEqualTo(PositionValuationResponse.QuoteStatus.UNAVAILABLE);
+        verify(stocks, never()).valuation(anyString());
+    }
+
     @Test void noOpenPositionNeedsNoQuotes() {
         when(positions.calculatePositions(1L,7L)).thenReturn(List.of(position(1,"BTC","0","0")));
         assertThat(service.evaluate(1L,7L)).isEmpty();verifyNoInteractions(assets,crypto,treasury,stocks);

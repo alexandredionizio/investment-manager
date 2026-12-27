@@ -1,0 +1,58 @@
+{
+  "pregao": "2026-12-23",
+  "total": 291,
+  "itens": [
+    {
+      "ticker": "ABCB4",
+      "fechamento": 23.61
+    },
+    {
+      "ticker": "BBAS3",
+      "fechamento": 14.44
+    },
+    {
+      "ticker": "BBDC3",
+      "fechamento": 13.07
+    },
+    {
+      "ticker": "BBSE3",
+      "fechamento": 36.26
+    },
+    {
+      "ticker": "CMIG4",
+      "fechamento": 10.87
+    },
+    {
+      "ticker": "EGIE3",
+      "fechamento": 26.19
+    },
+    {
+      "ticker": "ISAE4",
+      "fechamento": 25.9
+    },
+    {
+      "ticker": "ITSA4",
+      "fechamento": 12.82
+    },
+    {
+      "ticker": "PETR4",
+      "fechamento": 41.04
+    },
+    {
+      "ticker": "PSSA3",
+      "fechamento": 40.32
+    },
+    {
+      "ticker": "SAPR11",
+      "fechamento": 34.05
+    },
+    {
+      "ticker": "TAEE11",
+      "fechamento": 38.96
+    },
+    {
+      "ticker": "VALE3",
+      "fechamento": 55.1
+    }
+  ]
+}

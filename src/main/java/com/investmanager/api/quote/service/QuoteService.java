@@ -49,6 +49,8 @@ public class QuoteService {
                 "quote:brl:v2:" + s, "quote:brl:last:" + s)).toList());
     }
 
+    public String supported(String ticker) { return quoteSupport.requireSupported(ticker); }
+
     public BigDecimal getCurrentPrice(String symbol) {
         return current(quoteSupport.requireSupported(symbol), null).price();
     }

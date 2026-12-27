@@ -38,13 +38,9 @@ class BenchmarkHistoryGapDetectorTest {
     }
 
     @ParameterizedTest @EnumSource(BenchmarkType.class)
-    void holidayIsConfirmedByProviderWithoutInventingZeroQuotes(BenchmarkType type) {
+    void holidayDoesNotRequireProviderOrZeroQuotes(BenchmarkType type) {
         var quotes = List.of(q(type, 4), q(type, 8));
-        assertThat(detector.verify(type, d(4), d(8), quotes, (start, end) -> {
-            assertThat(start).isEqualTo(d(4));
-            assertThat(end).isEqualTo(d(8));
-            return quotes;
-        })).isEqualTo(quotes);
+        assertThat(detector.verify(type, d(4), d(8), quotes, noCall)).isEqualTo(quotes);
         verify(repository, never()).saveAll(any());
     }
 
@@ -139,10 +135,10 @@ class BenchmarkHistoryGapDetectorTest {
 
     @ParameterizedTest @EnumSource(BenchmarkType.class)
     void absenceIsNotCachedAcrossChangedProviderPublications(BenchmarkType type) {
-        var stored = List.of(q(type, 4), q(type, 8));
-        assertThat(detector.verify(type, d(4), d(8), stored, (start, end) -> stored)).isEqualTo(stored);
-        assertThatThrownBy(() -> detector.verify(type, d(4), d(8), stored,
-                (start, end) -> List.of(q(type, 4), q(type, 7), q(type, 8))))
+        var stored = List.of(q(type, 1), q(type, 3));
+        assertThat(detector.verify(type, d(1), d(3), stored, (start, end) -> stored)).isEqualTo(stored);
+        assertThatThrownBy(() -> detector.verify(type, d(1), d(3), stored,
+                (start, end) -> List.of(q(type, 1), q(type, 2), q(type, 3))))
                 .isInstanceOf(BenchmarkHistoryIncompleteException.class);
     }
 

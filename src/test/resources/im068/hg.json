@@ -1,0 +1,28 @@
+{
+  "valid_key": false,
+  "from_cache": true,
+  "results": {
+    "stocks": {
+      "IBOVESPA": {
+        "points": 166987.44,
+        "variation": 0.63
+      },
+      "IFIX": {
+        "points": 3626.87,
+        "variation": 1.85
+      }
+    },
+    "currencies": {
+      "USD": {
+        "buy": 5.642,
+        "sell": 5.6486,
+        "variation": -0.05
+      },
+      "EUR": {
+        "buy": 6.0462,
+        "sell": 6.0496,
+        "variation": 0.34
+      }
+    }
+  }
+}

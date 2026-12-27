@@ -52,6 +52,8 @@ public class HistoricalQuoteService {
 
     private final MarketDataCache cache;
     private final CotahistArchiveService cotahist;
+    private final B3TradingCalendar calendar;
+    public B3TradingCalendar calendar() { return calendar; }
     private final IntegrationProperties properties;
     private final JsonMapper json = JsonMapper.builder().build();
     private static final ZoneId MARKET = ZoneId.of("America/Sao_Paulo");
@@ -83,6 +85,8 @@ public class HistoricalQuoteService {
             BrapiHistoricalRangeMapper historicalRangeMapper, AssetQuoteSupport quoteSupport,
             MarketDataCache cache, IntegrationProperties properties, CotahistArchiveService cotahist) {
         this.cotahist = cotahist;
+        this.calendar = java.util.Objects.requireNonNullElseGet(
+                cotahist == null ? null : cotahist.calendar(), B3TradingCalendar::new);
         this.cache = cache;
         this.properties = properties;
         this.brapiClient = brapiClient;
@@ -160,9 +164,11 @@ public class HistoricalQuoteService {
             var latest = local.getLast().date();
             log.debug("trace={} period={} symbol={} source=B3 from={} to={} asOf={}",
                     IntegrationBudgetFilter.trace(), IntegrationBudgetFilter.period(), symbol, startDate, endDate, latest);
-            // Preserve the existing publication tolerance for long histories.
-            if (needsArchive && (endDate.isBefore(boundary) || !latest.isBefore(endDate.minusDays(4)))) return local;
-            if (!needsArchive && !local.getFirst().date().isAfter(startDate) && !latest.isBefore(endDate)) return local;
+            // Only refresh a due boundary inside the free window. Portfolio coverage
+            // checks every interior session separately, including cache hits.
+            if (endDate.isBefore(boundary) || !latest.isBefore(calendar.lastDue(endDate))
+                    && (needsArchive || !local.getFirst().date().isAfter(calendar.firstOnOrAfter(startDate))))
+                return local;
         }
         LocalDate from = needsArchive ? boundary : startDate;
         try {
@@ -174,7 +180,9 @@ public class HistoricalQuoteService {
             recent.forEach(p -> merged.putIfAbsent(p.date(), p));
             return List.copyOf(merged.values());
         } catch (RuntimeException failure) {
-            if (!needsArchive) throw failure;
+            if (local.isEmpty()) throw failure;
+            if (failure instanceof com.investmanager.api.shared.integration.ExternalIntegrationException external
+                    && "interrupted".equals(external.category())) throw failure;
             log.warn("trace={} symbol={} supplement=unavailable asOf={} category={}",
                     IntegrationBudgetFilter.trace(), symbol, local.getLast().date(), failure.getClass().getSimpleName());
             return local;
@@ -236,8 +244,10 @@ public class HistoricalQuoteService {
         if ("3mo".equals(range)) {
             // A truncated response may supply observations for this slice only. Do not
             // promote it to a rolling cache hit across periods or fill absent sessions.
-            narrower |= points.stream().noneMatch(p -> !p.date().isAfter(today.minusMonths(3).plusDays(4)))
-                    || points.stream().noneMatch(p -> !p.date().isBefore(today.minusDays(4)));
+            var first = calendar.firstOnOrAfter(today.minusMonths(3));
+            var last = calendar.lastDue(today);
+            narrower |= points.stream().noneMatch(p -> !p.date().isAfter(first))
+                    || points.stream().noneMatch(p -> !p.date().isBefore(last));
         }
         var result = new Series(narrower ? slice : null, points);
         if (cache != null && !points.isEmpty())

@@ -1,0 +1,50 @@
+{
+  "pregao": "2026-12-23",
+  "total": 207,
+  "itens": [
+    {
+      "ticker": "ALZR11",
+      "fechamento": 9.85
+    },
+    {
+      "ticker": "CLIN11",
+      "fechamento": 81.49
+    },
+    {
+      "ticker": "HGLG11",
+      "fechamento": 148.72
+    },
+    {
+      "ticker": "HGRE11",
+      "fechamento": 110.89
+    },
+    {
+      "ticker": "HSLG11",
+      "fechamento": 79.99
+    },
+    {
+      "ticker": "KNRI11",
+      "fechamento": 157.96
+    },
+    {
+      "ticker": "KNSC11",
+      "fechamento": 8.43
+    },
+    {
+      "ticker": "MCCI11",
+      "fechamento": 89.64
+    },
+    {
+      "ticker": "TRXF11",
+      "fechamento": 47.65
+    },
+    {
+      "ticker": "TRXF11",
+      "fechamento": 47.65
+    },
+    {
+      "ticker": "VGIR11",
+      "fechamento": 7.99
+    }
+  ]
+}

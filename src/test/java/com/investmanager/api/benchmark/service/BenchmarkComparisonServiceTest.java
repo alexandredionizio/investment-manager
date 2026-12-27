@@ -97,7 +97,7 @@ class BenchmarkComparisonServiceTest {
 
         when(cdiBenchmarkService.load(
                 startDate,
-                endDate
+                endDate.minusDays(1)
         )).thenReturn(
                 List.of(
                         benchmarkQuote(
@@ -181,7 +181,7 @@ class BenchmarkComparisonServiceTest {
                 .isEqualByComparingTo("0.0200000000");
 
         verify(cdiBenchmarkService)
-                .load(startDate, endDate);
+                .load(startDate, endDate.minusDays(1));
 
         verify(ibovBenchmarkService)
                 .load(startDate, endDate);
@@ -229,7 +229,7 @@ class BenchmarkComparisonServiceTest {
 
         when(cdiBenchmarkService.load(
                 friday,
-                sunday
+                saturday
         )).thenReturn(
                 List.of(
                         benchmarkQuote(
@@ -324,7 +324,7 @@ class BenchmarkComparisonServiceTest {
 
         when(cdiBenchmarkService.load(
                 effectiveStartDate,
-                requestedEndDate
+                requestedEndDate.minusDays(1)
         )).thenReturn(List.of());
 
         when(ibovBenchmarkService.load(
@@ -347,7 +347,7 @@ class BenchmarkComparisonServiceTest {
         verify(cdiBenchmarkService)
                 .load(
                         effectiveStartDate,
-                        requestedEndDate
+                        requestedEndDate.minusDays(1)
                 );
 
         verify(ibovBenchmarkService)
@@ -384,7 +384,7 @@ class BenchmarkComparisonServiceTest {
                 LocalDate.of(2026, 9, 21);
 
         LocalDate lookbackStartDate =
-                saturday.minusDays(7);
+                friday;
 
         PortfolioHistoryPeriod period =
                 PortfolioHistoryPeriod.CUSTOM;
@@ -412,34 +412,8 @@ class BenchmarkComparisonServiceTest {
         )).thenReturn(portfolioResponse);
 
         when(cdiBenchmarkService.load(
-                saturday,
-                monday
-        )).thenReturn(
-                List.of(
-                        benchmarkQuote(
-                                BenchmarkType.CDI,
-                                monday,
-                                "0.05000000"
-                        )
-                )
-        );
-
-        when(ibovBenchmarkService.load(
-                saturday,
-                monday
-        )).thenReturn(
-                List.of(
-                        benchmarkQuote(
-                                BenchmarkType.IBOV,
-                                monday,
-                                "141400.00"
-                        )
-                )
-        );
-
-        when(cdiBenchmarkService.load(
                 lookbackStartDate,
-                monday
+                sunday
         )).thenReturn(
                 List.of(
                         benchmarkQuote(
@@ -513,13 +487,7 @@ class BenchmarkComparisonServiceTest {
                 .isEqualByComparingTo("0.0100000000");
 
         verify(cdiBenchmarkService)
-                .load(saturday, monday);
-
-        verify(ibovBenchmarkService)
-                .load(saturday, monday);
-
-        verify(cdiBenchmarkService)
-                .load(lookbackStartDate, monday);
+                .load(lookbackStartDate, sunday);
 
         verify(ibovBenchmarkService)
                 .load(lookbackStartDate, monday);
@@ -536,7 +504,7 @@ class BenchmarkComparisonServiceTest {
         when(portfolioReturnService.getReturns(14L, 10L, PortfolioHistoryPeriod.THREE_MONTHS,
                 null, null, end)).thenReturn(new PortfolioReturnResponse(14L, start, end,
                 BigDecimal.ZERO, List.of(portfolioPoint(start, "0"), portfolioPoint(end, "0.01"))));
-        when(cdiBenchmarkService.load(start,end)).thenReturn(List.of(benchmarkQuote(BenchmarkType.CDI,start,"0.05")));
+        when(cdiBenchmarkService.load(start.minusDays(1),end.minusDays(1))).thenReturn(List.of(benchmarkQuote(BenchmarkType.CDI,start.minusDays(1),"0.05")));
         when(ibovBenchmarkService.load(start,end)).thenReturn(List.of(
                 benchmarkQuote(BenchmarkType.IBOV, LocalDate.of(2026,8,17), "140000")));
         var rows = compared.getComparison(14L,10L,PortfolioHistoryPeriod.THREE_MONTHS,null,null,end);
@@ -544,6 +512,7 @@ class BenchmarkComparisonServiceTest {
         assertThat(rows).allSatisfy(row -> assertThat(row.ibovReturn()).isNull());
         assertThat(rows.getFirst().cdiReturn()).isNotNull();
         org.mockito.Mockito.verify(ibovBenchmarkService).load(start,end);
+        verify(ibovBenchmarkService).local(start.minusDays(1), start.minusDays(1));
         org.mockito.Mockito.verifyNoMoreInteractions(ibovBenchmarkService);
     }
 
@@ -554,7 +523,7 @@ class BenchmarkComparisonServiceTest {
         when(portfolioReturnService.getReturns(9L, 10L, PortfolioHistoryPeriod.ONE_MONTH,
                 null, null, end)).thenReturn(new PortfolioReturnResponse(9L, start, end,
                 new BigDecimal("0.10"), List.of(portfolioPoint(start, "0"), portfolioPoint(end, "0.10"))));
-        when(cdiBenchmarkService.load(start, end)).thenReturn(List.of(
+        when(cdiBenchmarkService.load(start, end.minusDays(1))).thenReturn(List.of(
                 benchmarkQuote(BenchmarkType.CDI, start, "0.05"),
                 benchmarkQuote(BenchmarkType.CDI, end, "0.05")));
         when(ibovBenchmarkService.load(start, end))
@@ -573,7 +542,7 @@ class BenchmarkComparisonServiceTest {
         when(portfolioReturnService.getReturns(9L, 10L, PortfolioHistoryPeriod.ONE_MONTH,
                 null, null, end)).thenReturn(new PortfolioReturnResponse(9L, start, end,
                 new BigDecimal("0.10"), List.of(portfolioPoint(start, "0"), portfolioPoint(end, "0.10"))));
-        when(cdiBenchmarkService.load(start, end))
+        when(cdiBenchmarkService.load(start, end.minusDays(1)))
                 .thenThrow(new com.investmanager.api.shared.integration.ExternalIntegrationException(503, "timeout"));
         when(ibovBenchmarkService.load(start, end)).thenReturn(List.of(
                 benchmarkQuote(BenchmarkType.IBOV, start, "140000"),

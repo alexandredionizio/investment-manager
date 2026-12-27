@@ -243,6 +243,10 @@ public class PortfolioReturnService {
                         transactionsByAsset,
                         effectiveDateRange
                 );
+        var coverage = HistoricalAvailability.coverage(
+                effectiveDateRange.startDate(), effectiveDateRange.endDate(), quotesByAsset, transactionsByAsset,
+                positionCalculator, historicalQuoteService.calendar());
+        LocalDate confirmedEnd = coverage.end();
         quotesByAsset.replaceAll((asset, quotes) -> quoteResolver.index(quotes));
         long calculationStarted = System.nanoTime();
 
@@ -266,8 +270,7 @@ public class PortfolioReturnService {
                 new ArrayList<>();
 
         boolean hasReturnBasis = false;
-        LocalDate confirmedEnd = HistoricalAvailability.completeThrough(
-                effectiveDateRange.endDate(), quotesByAsset);
+
         LocalDate lastValuedDate = null;
         BigDecimal lastMarketValue = null;
 
@@ -359,7 +362,8 @@ public class PortfolioReturnService {
                 effectiveDateRange.startDate(),
                 confirmedEnd,
                 hasReturnBasis ? totalReturn : null,
-                hasReturnBasis ? points : List.of()
+                hasReturnBasis ? points : List.of(),
+                confirmedEnd.isBefore(effectiveDateRange.endDate()), coverage.interruption()
         );
     }
 

@@ -173,9 +173,12 @@ public class PortfolioHistoryService {
                         granularity
                 );
 
+        var coverage = HistoricalAvailability.coverage(
+                effectiveRange.startDate(), effectiveRange.endDate(), quotesByAsset, transactionsByAsset,
+                positionCalculator, historicalQuoteService.calendar());
+        LocalDate confirmedEnd = coverage.end();
         quotesByAsset.replaceAll((asset, quotes) -> quoteResolver.index(quotes));
-        LocalDate confirmedEnd = HistoricalAvailability.completeThrough(
-                effectiveRange.endDate(), quotesByAsset);
+
         List<PortfolioHistoryPoint> points =
                 historyDates.stream().filter(date -> !date.isAfter(confirmedEnd))
                         .map(date ->
@@ -193,7 +196,7 @@ public class PortfolioHistoryService {
                 dateRange.startDate(),
                 confirmedEnd,
                 granularity,
-                points
+                points, coverage.interruption()
         );
     }
 

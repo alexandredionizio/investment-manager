@@ -19,6 +19,7 @@ import java.util.List;
 
 @Service
 public class IbovBenchmarkService {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(IbovBenchmarkService.class);
 
     private static final String IBOV_SYMBOL = "^BVSP";
     private static final String DAILY_INTERVAL = "1d";
@@ -52,6 +53,10 @@ public class IbovBenchmarkService {
         this.clock = clock;
     }
 
+    List<BenchmarkQuote> local(LocalDate start, LocalDate end) {
+        return synchronizer.local(BenchmarkType.IBOV, start, end);
+    }
+
     public List<BenchmarkQuote> load(LocalDate startDate, LocalDate endDate) {
         // The index endpoint returns a range ending today. Reuse it across recovery windows.
         var responses = new java.util.HashMap<String, BrapiIndexHistoricalResponse>();
@@ -63,6 +68,7 @@ public class IbovBenchmarkService {
         String range =
                 determineRange(startDate);
 
+        log.info("benchmark=IBOV provider=Brapi range={} providerCalls={}", range, responses.containsKey(range) ? 0 : 1);
         BrapiIndexHistoricalResponse response =
                 responses.computeIfAbsent(range, ignored -> brapiClient.getIndexHistoricalQuotes(IBOV_SYMBOL, range, DAILY_INTERVAL));
 

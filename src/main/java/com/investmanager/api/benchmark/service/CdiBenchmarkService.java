@@ -13,6 +13,7 @@ import java.util.List;
 
 @Service
 public class CdiBenchmarkService {
+    private static final org.slf4j.Logger log = org.slf4j.LoggerFactory.getLogger(CdiBenchmarkService.class);
 
     private static final int CDI_SERIES_CODE = 12;
 
@@ -30,11 +31,16 @@ public class CdiBenchmarkService {
         this.synchronizer = synchronizer;
     }
 
+    List<BenchmarkQuote> local(LocalDate start, LocalDate end) {
+        return synchronizer.local(BenchmarkType.CDI, start, end);
+    }
+
     public List<BenchmarkQuote> load(LocalDate startDate, LocalDate endDate) {
         return synchronizer.load(BenchmarkType.CDI, startDate, endDate, this::fetch);
     }
 
     private List<BenchmarkQuote> fetch(LocalDate startDate, LocalDate endDate) {
+        log.info("benchmark=CDI provider=BCB from={} to={} providerCalls=1", startDate, endDate);
         List<BcbSeriesPointResponse> response =
                 bcbClient.getSeries(
                         CDI_SERIES_CODE,

@@ -35,9 +35,10 @@ class BenchmarkRecoveryComparisonTest {
         var service=new BenchmarkComparisonService(portfolio,new CdiBenchmarkService(bcb,f.synchronizer),new IbovBenchmarkService(brapi,f.synchronizer,f.clock),new CdiReturnCalculator(),new IbovReturnCalculator());
         var result=service.getComparison(1L,2L,period,null,null,to);
         assertThat(result.getFirst().cdiReturn()).isEqualByComparingTo("0");
-        assertThat(result.get(1).cdiReturn()).isEqualByComparingTo("0.0006");
-        assertThat(result.get(1).ibovReturn()).isEqualByComparingTo("0");
-        assertThat(result.getLast().cdiReturn()).isEqualByComparingTo("0.00130042");
+        assertThat(result.get(1).cdiReturn()).isEqualByComparingTo("0.0005");
+        assertThat(result.get(1).ibovReturn()).isNull();
+        assertThat(result.get(1).ibovStatus().name()).isEqualTo("GAP");
+        assertThat(result.getLast().cdiReturn()).isEqualByComparingTo("0.0011003");
         assertThat(result.getLast().ibovReturn()).isEqualByComparingTo("0.1");
         assertThat(result.getLast().portfolioReturn()).isEqualByComparingTo("0.02");
         assertThat(f.rows).hasSize(5);
@@ -58,7 +59,7 @@ class BenchmarkRecoveryComparisonTest {
                 Clock.fixed(Instant.parse("2026-11-06T15:00:00Z"),ZoneId.of("America/Sao_Paulo")));
         var result=service.getComparison(1L,2L,PortfolioHistoryPeriod.ALL,null,null,today.plusDays(1));
         assertThat(result.getFirst().cdiReturn()).isEqualByComparingTo("0");
-        assertThat(result.get(1).cdiReturn()).isNull();
+        assertThat(result.get(1).cdiReturn()).isEqualByComparingTo("0.0005");
         assertThat(result.get(1).ibovReturn()).isEqualByComparingTo("0.1");
         assertThat(result.getLast().cdiReturn()).isNull();
         assertThat(result.getLast().ibovReturn()).isNull();

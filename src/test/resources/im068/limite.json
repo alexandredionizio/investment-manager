@@ -1,0 +1,19 @@
+{
+  "status": 429,
+  "headers": {
+    "RateLimit-Remaining": "20",
+    "RateLimit-Reset": "60"
+  },
+  "body": {
+    "error": true,
+    "code": "MONTHLY_LIMIT_EXCEEDED",
+    "details": {
+      "usage": {
+        "current": 1000,
+        "limit": 1000,
+        "resetsAt": "2027-01-04T18:23:14.000Z",
+        "window": "billing-cycle"
+      }
+    }
+  }
+}

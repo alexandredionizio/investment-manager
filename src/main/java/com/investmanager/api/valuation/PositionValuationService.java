@@ -15,6 +15,13 @@ import org.springframework.web.client.RestClientException;
 import java.math.*;
 import java.time.*;
 import java.util.List;
+import java.util.Map;
+import java.util.HashMap;
+import com.investmanager.api.quote.market.DashboardMarket;
+import com.investmanager.api.quote.service.B3TradingCalendar;
+import com.investmanager.api.valuation.PositionValuationResponse.QuoteStatus;
+import com.investmanager.api.valuation.PositionValuationResponse.Indicative;
+import com.investmanager.api.quote.market.DashboardMarket.Reference;
 import static com.investmanager.api.valuation.ValuationTerms.Instrument;
 
 @Service
@@ -29,6 +36,8 @@ public class PositionValuationService {
     private final TransactionRepository transactions;
     private final IncomeRepository incomes;
     private final Clock clock;
+    @org.springframework.beans.factory.annotation.Autowired
+    private DashboardMarket market;
     public PositionValuationService(PositionService positions, AssetRepository assets, QuoteService stocks,
             CryptoQuoteService crypto, TreasuryQuoteProvider treasury, ValuationContractService contracts,
             FixedIncomeCalculator fixed, TransactionRepository transactions, IncomeRepository incomes, Clock clock) {
@@ -43,9 +52,17 @@ public class PositionValuationService {
                 .collect(java.util.stream.Collectors.toMap(Asset::getId, java.util.function.Function.identity()));
         stocks.prepare(byId.values().stream().filter(a -> a.getType() == AssetType.STOCK
                 || a.getType() == AssetType.FII || a.getType() == AssetType.ETF).map(Asset::getTicker).toList());
-        return open.stream().map(p -> evaluate(portfolioId,p,byId.get(p.assetId()))).toList();
+        Map<String, AssetType> requested = new HashMap<>();
+        if (market != null) for (var asset : byId.values()) {
+            if (asset.getType() != AssetType.STOCK && asset.getType() != AssetType.FII && asset.getType() != AssetType.ETF) continue;
+            try {
+                requested.put(stocks.supported(asset.getTicker()), asset.getType());
+            } catch (UnsupportedAssetQuoteException unsupported) { /* isolated below */ }
+        }
+        var references = market == null ? Map.<String, Reference>of() : market.references(requested);
+        return open.stream().map(p -> evaluate(portfolioId,p,byId.get(p.assetId()),references)).toList();
     }
-    private PositionValuationResponse evaluate(Long portfolioId,PositionResponse p,Asset asset) {
+    private PositionValuationResponse evaluate(Long portfolioId,PositionResponse p,Asset asset,Map<String, Reference> references) {
         if (asset == null) throw new java.util.NoSuchElementException();
         try {
             return switch(asset.getType()) {
@@ -53,10 +70,39 @@ public class PositionValuationService {
                 case TREASURE -> treasury(portfolioId,p);
                 case FIXED_INCOME -> fixed(portfolioId,p);
                 default -> {
-                    var quote = stocks.valuation(asset.getTicker());
-                    String note = quote.stale() ? "Cotação defasada. Falha ao atualizar o preço." : null;
+                    var ref = references.get(asset.getTicker().strip().toUpperCase(java.util.Locale.ROOT));
+                    if (market != null && market.pricesEnabled()) {
+                        stocks.supported(asset.getTicker());
+                        if (ref == null) yield PositionValuationResponse.unavailable(p,asset.getType(),
+                                "Sem preço confirmado nas fontes disponíveis.");
+                        yield reference(p,asset.getType(),ref);
+                    }
+                    QuoteService.Snapshot quote;
+                    try {
+                        quote = stocks.valuation(asset.getTicker());
+                    } catch (ExternalIntegrationException | RestClientException | QuoteNotFoundException failure) {
+                        if (ref != null) yield reference(p,asset.getType(),ref);
+                        throw failure;
+                    }
+                    var date = quote.referenceTime() == null ? null
+                            : quote.referenceTime().atZone(B3TradingCalendar.ZONE).toLocalDate();
+                    if (date != null && date.isAfter(LocalDate.now(clock.withZone(B3TradingCalendar.ZONE)))) {
+                        if (ref != null) yield reference(p, asset.getType(), ref);
+                        throw new IllegalArgumentException("Data de cotação futura");
+                    }
+                    if (ref != null && (date == null || !date.isAfter(ref.session()))) {
+                        if (date == null && !quote.stale() && ref.session().isBefore(lastDue()))
+                            ref = new Reference(ref.price(), ref.source(), ref.session(), ref.fetched(),
+                                    new DashboardMarket.Alternative(quote.price(), "Brapi", quote.fetchedAt()));
+                        yield reference(p,asset.getType(),ref);
+                    }
+                    if (date == null) yield reference(p, asset.getType(),
+                            new Reference(quote.price(), "Brapi", null, quote.fetchedAt()));
+                    var status = date.isBefore(lastDue()) ? QuoteStatus.STALE : QuoteStatus.CURRENT;
+                    String note = quote.stale() ? "Falha ao atualizar o preço. Última referência disponível." : null;
                     yield PositionValuationResponse.valued(p,asset.getType(),quote.price(),p.quantity().multiply(quote.price()),
-                            "MARKET",quote.referenceTime(),"Brapi",note,null);
+                            "MARKET",quote.referenceTime(),"Brapi",note,null).withDates(date,quote.fetchedAt())
+                            .classified(status, null);
                 }
             };
         } catch(ValuationUnavailableException | UnsupportedAssetQuoteException | QuoteNotFoundException e) {
@@ -67,6 +113,29 @@ public class PositionValuationService {
             return PositionValuationResponse.unavailable(p,asset.getType(),"Dados de avaliação inválidos ou insuficientes");
         }
     }
+    private LocalDate lastDue() {
+        return market != null ? market.lastDue() : new B3TradingCalendar(clock, "").lastDue(LocalDate.now(clock));
+    }
+
+    private Indicative indicative(PositionResponse p, BigDecimal price, String source, Instant fetched) {
+        return new Indicative(price, p.quantity().multiply(price).setScale(2, RoundingMode.HALF_UP),
+                source, null, fetched);
+    }
+
+    private PositionValuationResponse reference(PositionResponse p, AssetType type, Reference ref) {
+        if (ref.session() == null) {
+            return PositionValuationResponse.unavailable(p, type, "Sem preço datado. Referência apenas indicativa.")
+                    .classified(QuoteStatus.INDICATIVE, indicative(p, ref.price(), ref.source(), ref.fetched()));
+        }
+        var stale = ref.indicative() != null || ref.session().isBefore(lastDue());
+        var alt = ref.indicative();
+        return PositionValuationResponse.valued(p,type,ref.price(),p.quantity().multiply(ref.price()),
+                "MARKET",null,ref.source(),stale ? "Fechamento defasado." : null,null)
+                .withDates(ref.session(),ref.fetched())
+                .classified(stale ? QuoteStatus.STALE : QuoteStatus.CURRENT, !stale || alt == null ? null
+                        : indicative(p, alt.price(), alt.source(), alt.fetched()));
+    }
+
     private PositionValuationResponse market(PositionResponse p,AssetType type,MarketQuote quote) {
         return PositionValuationResponse.valued(p,type,quote.price(),p.quantity().multiply(quote.price()),
                 "MARKET",quote.referenceTime(),quote.source(),null,null);

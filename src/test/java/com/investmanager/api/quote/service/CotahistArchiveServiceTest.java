@@ -153,6 +153,18 @@ class CotahistArchiveServiceTest {
         assertTrue(failure.getMessage().contains("KNSC11"));
     }
 
+    @Test void findsLastAvailableYearAndSeesOtherInstrumentsWithoutTreatingSilenceAsClosure() throws Exception {
+        writeArchive(2023, "IVVB11", "20231228", "0000000048320");
+        writeArchive(2025, "VALE3", "20250821", "0000000005000");
+        var source = new CotahistArchiveService(temp.toString());
+        var latest = source.latest(java.util.List.of("IVVB11"), LocalDate.MIN, LocalDate.of(2026,12,29));
+        assertEquals(LocalDate.of(2023,12,28), latest.get("IVVB11").date());
+        assertEquals(B3TradingCalendar.Gap.ASSET_MISSING,
+                source.calendar().gap("IVVB11", LocalDate.of(2025,8,21)));
+        assertEquals(B3TradingCalendar.Gap.SESSION_MISSING,
+                source.calendar().gap("IVVB11", LocalDate.of(2025,8,22)));
+    }
+
     private void writeArchive(int year, String symbol, String date, String price) throws IOException {
         try (var zip = new ZipOutputStream(Files.newOutputStream(temp.resolve("COTAHIST_A" + year + ".ZIP")))) {
             zip.putNextEntry(new ZipEntry("COTAHIST_A" + year + ".TXT"));

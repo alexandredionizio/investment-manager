@@ -35,16 +35,15 @@ class BenchmarkHistorySynchronizerTest {
     }
 
     @ParameterizedTest @EnumSource(BenchmarkType.class)
-    void providerConfirmsHolidaysAndNegativeCacheAvoidsRepeatedQueries(BenchmarkType type) {
+    void knownHolidayNeedsNeitherProviderNorCache(BenchmarkType type) {
         var data=List.of(q(type,"2026-09-04","10"),q(type,"2026-09-08","11"));
         data.forEach(f::put);
         AtomicInteger calls=new AtomicInteger();
         for(int i=0;i<2;i++) assertThat(f.synchronizer.load(type,d("2026-09-04"),d("2026-09-08"),(a,b)->{
             calls.incrementAndGet();return data;
         })).hasSize(2);
-        assertThat(calls.get()).isEqualTo(1);
-        verifyNoInteractions(f.writer);
-        verify(f.cache).put(anyString(),anyString(),eq(Duration.ofHours(24)));
+        assertThat(calls.get()).isZero();
+        verifyNoInteractions(f.writer, f.cache);
     }
 
     @Test void providerRecoveryNeverQueriesDaysOutsideRequestedWindow() {
@@ -58,9 +57,11 @@ class BenchmarkHistorySynchronizerTest {
     }
 
     @Test void calendarsAreIndependent() {
-        load(BenchmarkType.CDI,"2026-09-07","2026-09-07",List.of());
-        var result=load(BenchmarkType.IBOV,"2026-09-07","2026-09-07",List.of(q(BenchmarkType.IBOV,"2026-09-07","100")));
-        assertThat(result).hasSize(1);
+        String day = "2021-01-25";
+        assertThat(load(BenchmarkType.CDI,day,day,List.of(q(BenchmarkType.CDI,day,"0.03")))).hasSize(1);
+        assertThat(load(BenchmarkType.IBOV,day,day,null)).isEmpty();
+        f.put(q(BenchmarkType.IBOV,day,"100"));
+        assertThat(load(BenchmarkType.IBOV,day,day,null)).hasSize(1);
     }
 
     @ParameterizedTest @EnumSource(BenchmarkType.class)
@@ -167,12 +168,16 @@ class BenchmarkHistorySynchronizerTest {
         assertThat(load(BenchmarkType.CDI,"2026-09-01","2026-09-02",List.of(q(BenchmarkType.CDI,"2026-09-01","0.05"),q(BenchmarkType.CDI,"2026-09-02","0.06")))).hasSize(2);
     }
 
-    @Test void largeRecoveryIsBoundedAndResumesUsingSuccessfulWindows() {
+    @Test void largeRecoveryIsBoundedAndResumesUsingSuccessfulWindows() throws InterruptedException {
+        var finished = new java.util.concurrent.CountDownLatch(7);
         AtomicInteger calls=new AtomicInteger();
-        java.util.function.BiFunction<LocalDate,LocalDate,List<BenchmarkQuote>> source=(a,b)->{calls.incrementAndGet();return List.of();};
+        java.util.function.BiFunction<LocalDate,LocalDate,List<BenchmarkQuote>> source=(a,b)->{calls.incrementAndGet();finished.countDown();return List.of();};
         assertThatThrownBy(()->f.synchronizer.load(BenchmarkType.CDI,d("2025-01-01"),d("2026-09-30"),source))
                 .isInstanceOf(BenchmarkHistoryIncompleteException.class);
         assertThat(calls.get()).isEqualTo(4);
+        assertThat(finished.await(10, java.util.concurrent.TimeUnit.SECONDS)).isTrue();
+        verify(f.cache, timeout(3000).times(7)).put(anyString(), anyString(), any());
+        f.synchronizer.stop();
         assertThat(f.synchronizer.load(BenchmarkType.CDI,d("2025-01-01"),d("2026-09-30"),source)).isEmpty();
         assertThat(calls.get()).isEqualTo(7);
     }
