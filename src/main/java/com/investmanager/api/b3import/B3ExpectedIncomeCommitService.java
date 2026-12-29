@@ -48,13 +48,13 @@ public class B3ExpectedIncomeCommitService {
         for (var selection : request.entries()) {
             if (selection == null || !uniqueLines.add(selection.excelRow())) fail("Linha repetida na confirmação.");
             var row = byLine.get(selection.excelRow()); var check = byCheck.get(selection.excelRow());
-            if (row == null || check == null || check.assetId() == null || !"READY".equals(check.status()))
+            if (row == null || check == null || check.assetId() == null || check.resolvedType() == null || !"READY".equals(check.status()))
                 fail("Evento indisponível para importação na linha " + selection.excelRow());
-            String key = B3ExpectedIncomeReconciliationService.fingerprint(portfolioId, check.assetId(), row);
+            String key = B3ExpectedIncomeReconciliationService.fingerprint(portfolioId, check.assetId(), row, check.resolvedType());
             if (!uniqueKeys.add(key)) fail("Evento repetido no arquivo.");
             jdbc.update("insert into b3_expected_incomes (portfolio_id, asset_id, income_type, "
                       + "expected_payment_date, quantity, expected_net_amount, institution, fingerprint) "
-                      + "values (?, ?, ?, ?, ?, ?, ?, ?)", portfolioId, check.assetId(), row.type(),
+                      + "values (?, ?, ?, ?, ?, ?, ?, ?)", portfolioId, check.assetId(), check.resolvedType(),
                     row.expectedPaymentDate(), row.quantity(), row.expectedNetAmount(), row.institution(), key);
             total = total.add(row.expectedNetAmount());
         }

@@ -18,6 +18,24 @@ public class CotahistQuoteStore {
 
     public record StoredQuotes(long stamp, long size, TreeMap<LocalDate, BigDecimal> prices) {}
 
+    record Snapshot(long stamp, long size, String hash) {}
+
+    Optional<Snapshot> active(int year) {
+        return jdbc.query("""
+                SELECT archive_stamp, archive_size, sha256 FROM cotahist_versions
+                WHERE archive_year = ? AND active
+                """, (rs, n) -> new Snapshot(rs.getLong(1), rs.getLong(2), rs.getString(3)), year)
+                .stream().findFirst();
+    }
+
+    List<LocalDate> observed(int year, Snapshot version) {
+        var days = jdbc.queryForList("""
+                SELECT unnest(sessions) FROM cotahist_versions
+                WHERE archive_year=? AND archive_stamp=? AND archive_size=?
+                """, LocalDate.class, year, version.stamp(), version.size());
+        return days.isEmpty() ? sessions(year, version.stamp(), version.size()) : days;
+    }
+
     /** Positive market evidence for a cold start from existing imports, without loading prices. */
     public java.util.List<LocalDate> sessions(int year, Long stamp, Long size) {
         String query = """
@@ -81,19 +99,39 @@ public class CotahistQuoteStore {
     // its observations commit together, so another process never reads half an import.
     @Transactional(propagation = Propagation.REQUIRES_NEW, timeout = 30)
     public void save(int year, long stamp, long size, Map<String, TreeMap<LocalDate, BigDecimal>> series) {
-        // Stable ordering also prevents competing imports from taking locks in opposite order.
-        for (String symbol : new TreeSet<>(series.keySet())) {
-            var ids = jdbc.queryForList("""
-                    INSERT INTO cotahist_imports (symbol, archive_year, archive_stamp, archive_size)
-                    VALUES (?, ?, ?, ?) ON CONFLICT (symbol, archive_year, archive_stamp, archive_size)
-                    DO NOTHING RETURNING id
-                    """, Long.class, symbol, year, stamp, size);
-            if (ids.isEmpty()) continue;
-            long id = ids.getFirst();
-            var rows = series.get(symbol).entrySet().stream()
-                    .map(e -> new Object[]{id, java.sql.Date.valueOf(e.getKey()), e.getValue()}).toList();
-            if (!rows.isEmpty()) jdbc.batchUpdate(
-                    "INSERT INTO cotahist_quotes (import_id, quote_date, close_price) VALUES (?, ?, ?)", rows);
+        jdbc.queryForObject("select pg_advisory_xact_lock(70070, ?)", (rs, n) -> rs.getString(1), year);
+        if (stamp >= 0) {
+            jdbc.update("""
+                    INSERT INTO cotahist_versions(archive_year,archive_stamp,archive_size,filename,active)
+                    VALUES (?,?,?, ?,true) ON CONFLICT DO NOTHING
+                    """, year, stamp, size, "COTAHIST_A" + year + ".ZIP");
         }
+        persist(year, stamp, size, series);
+    }
+
+    void persist(int year, long stamp, long size, Map<String, TreeMap<LocalDate, BigDecimal>> series) {
+        if (series.isEmpty()) return;
+        // Only new markers receive prices. Bound each batch independently of the archive size.
+        Map<String,Long> inserted = new HashMap<>();
+        jdbc.query("""
+                INSERT INTO cotahist_imports(symbol,archive_year,archive_stamp,archive_size)
+                SELECT s,?,?,? FROM unnest(?::text[]) AS s ORDER BY s
+                ON CONFLICT (symbol,archive_year,archive_stamp,archive_size) DO NOTHING RETURNING symbol,id
+                """, ps -> {
+            ps.setInt(1, year);
+            ps.setLong(2, stamp);
+            ps.setLong(3, size);
+            ps.setArray(4, ps.getConnection().createArrayOf("text", series.keySet().toArray()));
+        }, rs -> { inserted.put(rs.getString(1), rs.getLong(2)); });
+        var rows = new ArrayList<Object[]>(500);
+        String sql = "INSERT INTO cotahist_quotes(import_id,quote_date,close_price) VALUES (?,?,?)";
+        inserted.forEach((symbol,id) -> series.get(symbol).forEach((date,price) -> {
+            rows.add(new Object[]{id,java.sql.Date.valueOf(date),price});
+            if (rows.size() == 500) {
+                jdbc.batchUpdate(sql, rows);
+                rows.clear();
+            }
+        }));
+        if (!rows.isEmpty()) jdbc.batchUpdate(sql, rows);
     }
 }

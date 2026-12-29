@@ -53,6 +53,7 @@ public class SecurityConfig {
                 .authorizeHttpRequests(auth -> auth
                         // Preserve the original HTTP status when the container renders an error.
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
+                        .requestMatchers("/api/v1/admin/cotahist/**").hasAuthority("COTAHIST_ADMIN")
                         .requestMatchers(
                                 HttpMethod.POST,
                                 "/api/v1/users",

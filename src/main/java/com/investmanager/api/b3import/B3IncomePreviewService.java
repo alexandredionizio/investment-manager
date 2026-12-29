@@ -49,7 +49,7 @@ public class B3IncomePreviewService {
                 var row = sheet.getRow(index);
                 if (row == null || empty(row)) continue;
                 String movement = value(row.getCell(2)).trim();
-                String type = classify(movement);
+                String type = B3IncomeClassification.movement(movement);
                 if (type == null) {
                     skippedDetails.add(new B3IncomePreviewResponse.SkippedMovement(
                             index + 1, movement.isBlank() ? "(não informada)" : movement,
@@ -84,14 +84,6 @@ public class B3IncomePreviewService {
         } catch (IOException | RuntimeException exception) {
             throw new IllegalArgumentException("Não foi possível ler o Excel B3.", exception);
         }
-    }
-
-    private static String classify(String value) {
-        String norm = normalize(value);
-        if (norm.equals("dividendo") || norm.equals("dividendos")) return "DIVIDEND";
-        if (norm.equals("juros sobre capital proprio") || norm.equals("jcp")) return "JCP";
-        if (norm.equals("rendimento") || norm.equals("rendimentos")) return "FII_INCOME";
-        return null;
     }
 
     private static String normalize(String value) {

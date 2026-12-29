@@ -46,6 +46,21 @@ public class CotahistArchiveService {
     private record Version(long stamp, long size) {}
     private final Map<Integer, Version> versions = new HashMap<>();
     private final Set<Integer> indexed = new java.util.HashSet<>();
+    private final Map<Integer, java.util.Optional<CotahistQuoteStore.Snapshot>> selected = new HashMap<>();
+
+    Path managedDirectory() { return directory.resolve("versions"); }
+
+    synchronized void refresh(int year, Collection<LocalDate> days) {
+        selected.remove(year);
+        cached.keySet().removeIf(k -> k.year() == year);
+        versions.remove(year);
+        indexed.remove(year);
+        calendar.replace(year, days);
+    }
+
+    private CotahistQuoteStore.Snapshot selection(int year) {
+        return store == null ? null : selected.computeIfAbsent(year, store::active).orElse(null);
+    }
 
     public B3TradingCalendar calendar() { return calendar; }
 
@@ -82,10 +97,24 @@ public class CotahistArchiveService {
                 .map(t -> t.trim().toUpperCase(Locale.ROOT)).collect(Collectors.toSet());
         if (symbols.isEmpty()) return;
         for (int year = from.getYear(); year <= to.getYear(); year++) {
-            Path path = archivePath(year);
             try {
+                var pinned = selection(year);
+                Path path = pinned != null && pinned.hash() != null
+                        ? managedDirectory().resolve(pinned.hash() + ".zip") : archivePath(year);
+                if (path != null && !Files.isRegularFile(path)) path = null;
                 Long stamp = path == null ? null : Files.getLastModifiedTime(path).toMillis();
                 Long size = path == null ? null : Files.size(path);
+                if (pinned != null) {
+                    if (!Long.valueOf(pinned.size()).equals(size)
+                            || pinned.hash() == null && !Long.valueOf(pinned.stamp()).equals(stamp)) path = null;
+                    stamp = pinned.stamp();
+                    size = pinned.size();
+                    if (!indexed.contains(year)) {
+                        calendar.replace(year, store.observed(year, pinned));
+                        indexed.add(year);
+                        versions.put(year, new Version(stamp, size));
+                    }
+                }
                 if (stamp != null) {
                     var version = new Version(stamp, size);
                     if (!version.equals(versions.put(year, version))) {
@@ -97,10 +126,11 @@ public class CotahistArchiveService {
                     indexed.remove(year);
                 }
                 int archiveYear = year;
+                Long currentStamp = stamp, currentSize = size;
                 Set<String> missing = symbols.stream().filter(symbol -> {
                     CachedQuotes found = cached.get(new SymbolYear(symbol, archiveYear));
-                    return found == null || (stamp == null && store == null)
-                            || (stamp != null && (found.stamp() != stamp || found.size() != size));
+                    return found == null || (currentStamp == null && store == null)
+                            || (currentStamp != null && (found.stamp() != currentStamp || found.size() != currentSize));
                 }).collect(Collectors.toSet());
                 if (missing.isEmpty()) continue;
                 if (path == null && store == null) {
@@ -121,14 +151,19 @@ public class CotahistArchiveService {
                     });
                 }
                 if (missing.isEmpty() || path == null) continue;
+                if (pinned != null && pinned.hash() != null && !pinned.hash().equals(CotahistValidator.digest(path)))
+                    throw new IllegalArgumentException("Arquivo ativo alterado");
                 var parsed = parse(path, year, missing);
                 indexed.add(year);
-                if (store != null) store.save(year, stamp, size, parsed);
+                if (store != null) {
+                    store.save(year, stamp, size, parsed);
+                    if (pinned == null) selected.remove(year);
+                }
                 parsed.forEach((symbol, prices) -> cached.put(new SymbolYear(symbol, archiveYear),
-                        new CachedQuotes(stamp, size, prices)));
+                        new CachedQuotes(currentStamp, currentSize, prices)));
             } catch (Exception invalid) {
                 for (String symbol : symbols) cached.remove(new SymbolYear(symbol, year));
-                log.warn("cotahistReadFailure year={} reason={}", year, invalid.toString());
+                log.warn("cotahistReadFailure year={} reason={}", year, invalid.getClass().getSimpleName());
                 throw new ValuationUnavailableException("Falha ao processar COTAHIST " + year
                         + " para " + String.join(", ", new java.util.TreeSet<>(symbols))
                         + "; consulte cotahistReadFailure no log do backend");
@@ -189,7 +224,7 @@ public class CotahistArchiveService {
         return Map.copyOf(result);
     }
 
-    private Path archivePath(int year) {
+    Path archivePath(int year) {
         Path upper = directory.resolve("COTAHIST_A" + year + ".ZIP");
         if (Files.isRegularFile(upper)) return upper;
         Path lower = directory.resolve("COTAHIST_A" + year + ".zip");
@@ -235,6 +270,10 @@ public class CotahistArchiveService {
                 long count = 0, bytes = 0, malformedOtherSymbols = 0;
                 while ((line = reader.readLine()) != null) {
                     bytes += line.length() + 1L;
+                    if (line.length() > 245) {
+                        String utf8 = new String(line.getBytes(StandardCharsets.ISO_8859_1), StandardCharsets.UTF_8);
+                        if (utf8.length() == 245 && utf8.indexOf('\ufffd') < 0) line = utf8;
+                    }
                     if (++count > MAX_RECORDS || bytes > MAX_UNCOMPRESSED_BYTES)
                         throw new IllegalArgumentException("COTAHIST acima do limite seguro");
                     // A corrupted/unusual quotation for another instrument must not
@@ -280,10 +319,7 @@ public class CotahistArchiveService {
                     if (!"010".equals(line.substring(24, 27))) continue;
                     LocalDate date = LocalDate.parse(line.substring(2, 10), B3_DATE);
                     if (date.getYear() != year) throw new IllegalArgumentException("Ano incorreto");
-                    int factor = Integer.parseInt(line.substring(210, 217));
-                    if (factor <= 0) throw new IllegalArgumentException("Fator de cotação inválido");
-                    BigDecimal price = new BigDecimal(line.substring(108, 121))
-                            .movePointLeft(2).divide(BigDecimal.valueOf(factor));
+                    BigDecimal price = closingPrice(line);
                     if (price.signum() <= 0) continue;
                     BigDecimal old = prices.putIfAbsent(date, price);
                     if (old != null && old.compareTo(price) != 0)
@@ -296,6 +332,12 @@ public class CotahistArchiveService {
         }
         calendar.observe(year, sessions);
         return result;
+    }
+
+    static BigDecimal closingPrice(String line) {
+        int factor = Integer.parseInt(line, 210, 217, 10);
+        if (factor <= 0) throw new IllegalArgumentException("Fator de cotação inválido");
+        return BigDecimal.valueOf(Long.parseLong(line, 108, 121, 10), 2).divide(BigDecimal.valueOf(factor));
     }
 
     private record SymbolYear(String symbol, int year) {}

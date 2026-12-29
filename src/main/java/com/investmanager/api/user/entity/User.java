@@ -24,6 +24,10 @@ public class User {
 
     @Column(name = "email_verified", nullable = false)
     private boolean emailVerified = true;
+    @Column(name = "cotahist_admin", nullable = false, insertable = false, updatable = false)
+    private boolean cotahistAdmin;
+
+    public boolean isCotahistAdmin() { return cotahistAdmin; }
     @Column(name = "auth_version", nullable = false)
     private long authVersion;
     @Column(name = "google_subject")

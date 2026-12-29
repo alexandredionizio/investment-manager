@@ -36,6 +36,7 @@ class B3ExpectedIncomePreviewServiceTest {
         assertTrue(row.warnings().stream().anyMatch(s->s.contains("não representa crédito")));
     }
     @Test void skipsNonIncomeEventsAndRejectsImpossibleDates() throws Exception {
+        assertEquals("REVIEW",service.preview(excel("Rendimento","01/12/2026","R$ 40,00")).rows().getFirst().type());
         assertEquals(1,service.preview(excel("Direito de Subscrição","01/12/2026","R$ 40,00")).skippedRows());
         assertFalse(service.preview(excel("Juros sobre Capital Próprio","31/02/2026","R$ 40,00")).rows().get(0).errors().isEmpty());
     }

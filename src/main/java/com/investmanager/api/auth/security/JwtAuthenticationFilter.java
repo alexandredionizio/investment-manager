@@ -60,7 +60,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                     new UsernamePasswordAuthenticationToken(
                             subject,
                             null,
-                            Collections.emptyList()
+                            user.isCotahistAdmin()
+                                    ? org.springframework.security.core.authority.AuthorityUtils.createAuthorityList("COTAHIST_ADMIN")
+                                    : Collections.emptyList()
                     );
 
             SecurityContextHolder

@@ -8,6 +8,25 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 public interface AssetRepository extends JpaRepository<Asset, Long> {
+    interface IncomeIdentity {
+        String getCode();
+        Long getAssetId();
+        String getAssetClass();
+        String getTicker();
+        String getAssetName();
+    }
+
+    @Query(value = """
+            SELECT upper(trim(a.ticker)) AS code, a.id AS "assetId", a.type AS "assetClass", a.ticker AS ticker, a.name AS "assetName"
+            FROM assets a WHERE upper(trim(a.ticker)) IN (:codes)
+              AND coalesce(nullif(upper(trim(a.exchange)),''),'B3')='B3'
+            UNION
+            SELECT i.value, a.id, a.type, a.ticker, a.name FROM asset_identifiers i JOIN assets a ON a.id=i.asset_id
+            WHERE i.exchange='B3' AND i.kind='TICKER' AND i.value IN (:codes)
+              AND coalesce(nullif(upper(trim(a.exchange)),''),'B3')='B3'
+            """, nativeQuery = true)
+    List<IncomeIdentity> findIncomeIdentities(@Param("codes") java.util.Set<String> codes);
+
     List<Asset> findByTickerIgnoreCase(String ticker);
     @Query("select a from Asset a where upper(a.ticker) in :tickers")
     List<Asset> findQuoteRegistrations(@Param("tickers") java.util.Collection<String> tickers);

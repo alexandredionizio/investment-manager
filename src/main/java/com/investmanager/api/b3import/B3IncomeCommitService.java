@@ -65,7 +65,12 @@ public class B3IncomeCommitService {
         // Same portfolio advisory lock as expected-income import prevents concurrent cross-import races.
         jdbc.queryForObject("select pg_advisory_xact_lock(?)", (rs, n) -> rs.getString(1), portfolioId);
         var preview = previewService.preview(file);
-        var reconciliation = reconciliationService.reconcile(file, portfolioId, userId);
+        var choices = new java.util.HashMap<Integer,String>();
+        for (var e : request.entries()) {
+            if (e != null && e.reviewedType() != null) choices.put(e.excelRow(), e.reviewedType());
+        }
+        var reconciliation = choices.isEmpty() ? reconciliationService.reconcile(file, portfolioId, userId)
+                : reconciliationService.reconcile(file, portfolioId, userId, choices);
         Map<Integer, B3IncomePreviewRow> byLine = preview.rows().stream()
                 .collect(Collectors.toMap(B3IncomePreviewRow::excelRow, Function.identity()));
         Map<Integer, B3IncomeReconciliationResponse.Row> resolved = reconciliation.rows().stream()
@@ -73,6 +78,15 @@ public class B3IncomeCommitService {
         Set<Integer> seenLines = new HashSet<>();
         Set<String> seenKeys = new HashSet<>();
         var created = new ArrayList<Long>();
+        var ids = request.entries().stream().filter(java.util.Objects::nonNull).map(e -> resolved.get(e.excelRow()))
+                .filter(java.util.Objects::nonNull).map(B3IncomeReconciliationResponse.Row::assetId)
+                .filter(java.util.Objects::nonNull).collect(Collectors.toCollection(java.util.TreeSet::new));
+        ids.forEach(id -> locks.acquire(portfolioId, id));
+        var instruments = assets.findAllById(ids).stream()
+                .collect(Collectors.toMap(com.investmanager.api.asset.Asset::getId, Function.identity()));
+        var duplicates = incomes.findByPortfolioIdOrderByPaymentDateAscIdAsc(portfolioId).stream()
+                .collect(Collectors.groupingBy(i -> i.getAsset().getId()));
+        var pending = forecasts.pending(portfolioId);
         BigDecimal credited = BigDecimal.ZERO;
         for (var entry : request.entries()) {
             if (entry == null || !seenLines.add(entry.excelRow())) fail("Linha repetida na confirmação.");
@@ -84,20 +98,19 @@ public class B3IncomeCommitService {
                 fail("Linha " + entry.excelRow() + " não está liberada para confirmação.");
             if (row.paymentDate() == null || row.quantity() == null || row.creditedAmount() == null)
                 fail("Valores ausentes.");
-            var asset = assets.findById(match.assetId())
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "Ativo indisponível."));
-            locks.acquire(portfolioId, asset.getId());
-            var type = IncomeType.valueOf(row.type());
-            var duplicates = incomes.findByPortfolioIdAndAssetIdOrderByBaseDateAscIdAsc(portfolioId, asset.getId());
-            boolean existingPayment = duplicates.stream().anyMatch(previous ->
-                    previous.getPaymentDate().equals(row.paymentDate()) && previous.getType() == type &&
-                    previous.getQuantity().compareTo(row.quantity()) == 0 &&
-                    previous.getTotalAmount() != null &&
-                    previous.getTotalAmount().subtract(row.creditedAmount()).abs()
-                            .compareTo(new BigDecimal("0.01")) <= 0);
+            var asset = instruments.get(match.assetId());
+            if (asset == null) fail("Ativo indisponível.");
+            var decision = B3IncomeClassification.decide(asset.getType().name(),
+                    B3IncomeClassification.movement(row.movement()), entry.reviewedType());
+            if (decision.type() == null || match.suggestedType() != null && !decision.type().equals(match.suggestedType()))
+                fail("Classificação inválida na linha " + entry.excelRow());
+            var type = IncomeType.valueOf(decision.type());
+            boolean existingPayment = duplicates.getOrDefault(asset.getId(), List.of()).stream()
+                    .anyMatch(previous -> B3IncomeReconciliationService.samePayment(previous,row));
             if (existingPayment) fail("Possível pagamento já registrado na linha " + entry.excelRow());
-            var forecast = forecasts.classify(portfolioId, asset.getId(), row.type(), row.paymentDate(),
-                    row.quantity(), row.creditedAmount(), row.institution());
+            var forecastKey = new B3IncomeForecastMatcher.Key(asset.getId(), type.name(), row.paymentDate(), row.quantity());
+            var forecast = B3IncomeForecastMatcher.match(pending.getOrDefault(forecastKey,List.of()),
+                    row.creditedAmount(),row.institution());
             if ("AMBIGUOUS".equals(forecast.status()))
                 fail("Previsão ambígua: revise a linha " + entry.excelRow());
             boolean differing = "DIFFERENT_AMOUNT".equals(forecast.status());
@@ -110,6 +123,11 @@ public class B3IncomeCommitService {
             var income = Income.fromB3Receipt(portfolio, asset, type, netUnit, row.quantity(),
                     row.paymentDate(), row.creditedAmount(), key);
             Long incomeId = incomes.saveAndFlush(income).getId();
+            jdbc.update("""
+                    INSERT INTO b3_income_classification(income_id,actor,excel_row,movement,recorded_ticker,
+                        asset_class,selected_type,reviewed) VALUES (?,?,?,?,?,?,?,?)
+                    """, incomeId,userId,row.excelRow(),row.movement(),match.ticker(),asset.getType().name(),
+                    type.name(),entry.reviewedType()!=null);
             if (forecast.expectedId() != null) {
                 int settled = jdbc.update("""
                     update b3_expected_incomes set matched_income_id = ?, matched_at = now()
@@ -128,7 +146,7 @@ public class B3IncomeCommitService {
     private static String fingerprint(Long portfolioId, Long assetId, B3IncomePreviewRow row) {
         String institution = Normalizer.normalize(row.institution(), Normalizer.Form.NFD)
                 .replaceAll("\\p{M}+", "").trim().toUpperCase(Locale.ROOT);
-        String payload = portfolioId + "|" + assetId + "|" + row.type() + "|"
+        String payload = portfolioId + "|" + assetId + "|"
                 + row.paymentDate() + "|" + row.quantity().stripTrailingZeros().toPlainString()
                 + "|" + row.creditedAmount().stripTrailingZeros().toPlainString() + "|" + institution;
         try {

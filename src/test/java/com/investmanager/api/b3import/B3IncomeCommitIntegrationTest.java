@@ -153,4 +153,56 @@ class B3IncomeCommitIntegrationTest {
         assertThrows(RuntimeException.class, () -> service.commit(file, portfolio, user + 1, request(2)));
         verifyNoInteractions(preview, reconcile);
     }
+
+    @Autowired com.investmanager.api.transaction.concurrency.PortfolioAssetLockManager locks;
+    @Autowired B3IncomeForecastMatcher matcher;
+    @Autowired org.springframework.transaction.PlatformTransactionManager tx;
+
+    @Test void onlyConfirmedFundMayReceiveGenericForecast() {
+        var stock = new Asset();
+        stock.setTicker("TEST3"); stock.setName("Teste"); stock.setType(AssetType.STOCK); stock.setExchange("B3");
+        assets.save(stock);
+        var source = mock(B3ExpectedIncomePreviewService.class);
+        var checks = new B3ExpectedIncomeReconciliationService(source,portfolios,assets,incomes,jdbc);
+        var commits = new B3ExpectedIncomeCommitService(source,checks,portfolios,jdbc);
+        var rows = List.of("HGLG11","TEST3").stream().map(code -> new B3ExpectedIncomePreviewRow(
+                "TEST3".equals(code) ? 3 : 2,code,"Rendimento","REVIEW",LocalDate.of(2025,1,2),"XP","",
+                BigDecimal.TEN,BigDecimal.ONE,BigDecimal.TEN,List.of(),List.of())).toList();
+        when(source.preview(file)).thenReturn(new B3ExpectedIncomePreviewResponse("x.xlsx",2,2,0,rows));
+        var matched = checks.reconcile(file,portfolio,user);
+        assertEquals("FII_INCOME",matched.rows().getFirst().resolvedType());
+        assertEquals("BLOCKED",matched.rows().getLast().status());
+        assertNull(matched.rows().getLast().resolvedType());
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(tx);
+        java.util.function.IntConsumer submit = line -> transaction.executeWithoutResult(ignored ->
+                commits.commit(file,portfolio,user,new B3ExpectedIncomeCommitRequest(true,
+                        List.of(new B3ExpectedIncomeCommitRequest.Entry(line)))));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> submit.accept(3));
+        submit.accept(2);
+        assertEquals("FII_INCOME",jdbc.queryForObject("select income_type from b3_expected_incomes",String.class));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> submit.accept(2));
+        assertTrue(incomes.findByPortfolioIdOrderByPaymentDateAscIdAsc(portfolio).isEmpty());
+    }
+
+    @Test void aliasReviewReimportDifferentTypeAndTampering() {
+        var stock = new Asset();
+        stock.setTicker("NOVO3"); stock.setName("Teste"); stock.setType(AssetType.STOCK); stock.setExchange("B3");
+        var id = assets.save(stock).getId();
+        jdbc.update("insert into asset_identifiers(exchange,kind,value,asset_id,source,observed_name) values('B3','TICKER','ANTE3',?,'TEST','Teste')",id);
+        var credit = new B3IncomePreviewRow(2,LocalDate.of(2025,1,2),"  RENDIMÉNTOS  ","ANTE3 - Teste","XP","REVIEW",
+                BigDecimal.TEN,BigDecimal.ONE,BigDecimal.TEN,List.of(),List.of());
+        when(preview.preview(any())).thenReturn(new B3IncomePreviewResponse("x.xlsx",1,1,0,List.of(credit)));
+        var checks = new B3IncomeReconciliationService(preview,portfolios,assets,incomes,matcher);
+        var commits = new B3IncomeCommitService(preview,checks,portfolios,assets,incomes,locks,matcher,jdbc);
+        var transaction = new org.springframework.transaction.support.TransactionTemplate(tx);
+        java.util.function.Consumer<String> submit = type -> transaction.executeWithoutResult(ignored ->
+                commits.commit(file,portfolio,user,new B3IncomeCommitRequest(true,List.of(new B3IncomeCommitRequest.Entry(2,false,type)))));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> submit.accept(null));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> submit.accept("FII_INCOME"));
+        assertTrue(incomes.findByPortfolioIdOrderByPaymentDateAscIdAsc(portfolio).isEmpty());
+        submit.accept("DIVIDEND");
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> submit.accept("JCP"));
+        assertEquals(1,incomes.findByPortfolioIdOrderByPaymentDateAscIdAsc(portfolio).size());
+        assertEquals(1,jdbc.queryForObject("select count(*) from b3_income_classification where reviewed and recorded_ticker='ANTE3' and selected_type='DIVIDEND'",Integer.class));
+    }
 }

@@ -98,7 +98,7 @@ class B3IncomePreviewServiceTest {
         assertEquals("Transferência", skipped.skippedDetails().get(0).movement());
         assertTrue(skipped.skippedDetails().get(0).reason().contains("nenhum lançamento automático"));
         var invalid = service.preview(excel("Rendimento", "Debito", "31/02/2026", "R$ 50,00"));
-        assertEquals("FII_INCOME", invalid.rows().get(0).type());
+        assertEquals("REVIEW", invalid.rows().get(0).type(), "Rendimento sem classe confirmada exige revisão");
         assertEquals(2, invalid.rows().get(0).errors().size());
     }
 

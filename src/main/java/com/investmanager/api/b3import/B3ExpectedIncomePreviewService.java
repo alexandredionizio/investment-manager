@@ -48,10 +48,12 @@ public class B3ExpectedIncomePreviewService {
                 String product = value(line.getCell(0)).trim();
                 String generalType = value(line.getCell(1)).trim();
                 String event = value(line.getCell(2)).trim();
-                String type = classify(event);
-                if (type == null) type = classify(generalType);
+                String type = B3IncomeClassification.movement(event);
+                String general = B3IncomeClassification.movement(generalType);
+                if (type == null && event.isBlank()) type = general;
                 if (type == null) { skipped++; continue; }
                 var errors = new ArrayList<String>();
+                if (general != null && !general.equals(type)) errors.add("Tipos de evento divergentes. Confira o extrato.");
                 var warnings = new ArrayList<String>();
                 if (product.isBlank()) errors.add("Produto obrigatório.");
                 LocalDate date = date(line.getCell(3), errors);
@@ -74,13 +76,6 @@ public class B3ExpectedIncomePreviewService {
     private static boolean empty(Row row) {
         for (int j=0; j<HEADERS.length; j++) if (!value(row.getCell(j)).isBlank()) return false;
         return true;
-    }
-    private static String classify(String original) {
-        var s=norm(original);
-        if (s.equals("dividendo") || s.equals("dividendos")) return "DIVIDEND";
-        if (s.equals("jcp") || s.equals("juros sobre capital proprio")) return "JCP";
-        if (s.equals("rendimento") || s.equals("rendimentos")) return "FII_INCOME";
-        return null;
     }
     private static String norm(String s) {
         return Normalizer.normalize(s == null ? "" : s, Normalizer.Form.NFD)

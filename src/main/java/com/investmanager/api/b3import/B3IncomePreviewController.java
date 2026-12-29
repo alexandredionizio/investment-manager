@@ -30,8 +30,22 @@ public class B3IncomePreviewController {
     /** Apenas conciliação: não cria nem modifica proventos. */
     @PostMapping(value = "/reconcile", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public B3IncomeReconciliationResponse reconcile(@RequestParam("file") MultipartFile file,
-            @RequestParam("portfolioId") Long portfolioId, Authentication authentication) {
-        return reconciliation.reconcile(file, portfolioId, Long.valueOf(authentication.getName()));
+            @RequestParam("portfolioId") Long portfolioId, Authentication authentication,
+            @RequestParam(value = "reviews", required = false) String reviews) {
+        var choices = new java.util.HashMap<Integer,String>();
+        if (reviews != null) {
+            try {
+                var entries = mapper.readValue(reviews, B3IncomeCommitRequest.Entry[].class);
+                for (var e : entries) {
+                    if (e == null || e.reviewedType() == null || choices.put(e.excelRow(), e.reviewedType()) != null)
+                        throw new IllegalArgumentException();
+                }
+            } catch (RuntimeException invalid) {
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST, "Revisão inválida.");
+            }
+        }
+        return reconciliation.reconcile(file, portfolioId, Long.valueOf(authentication.getName()), choices);
     }
     /** Releitura e validação integral do arquivo dentro de uma transação única. */
     @PostMapping(value = "/commit", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)

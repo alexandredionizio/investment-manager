@@ -19,18 +19,25 @@ public class B3IncomeForecastMatcher {
     public record Match(String status, Long expectedId, BigDecimal expectedAmount) {
         public static Match none() { return new Match("NONE", null, null); }
     }
-    private record Candidate(Long id, BigDecimal amount, String institution) {}
+    record Candidate(Long id, BigDecimal amount, String institution) {}
+    record Key(long asset, String type, LocalDate date, BigDecimal quantity) {
+        Key { quantity = quantity.stripTrailingZeros(); }
+    }
 
-    public Match classify(Long portfolioId, Long assetId, String type, LocalDate date,
-                          BigDecimal quantity, BigDecimal credited, String institution) {
-        if (portfolioId == null || assetId == null || type == null || date == null ||
-                quantity == null || credited == null) return Match.none();
-        List<Candidate> candidates = jdbc.query("""
-                select id, expected_net_amount, institution from b3_expected_incomes
-                 where portfolio_id = ? and asset_id = ? and income_type = ?
-                   and expected_payment_date = ? and quantity = ? and matched_income_id is null
-                """, (rs, n) -> new Candidate(rs.getLong(1), rs.getBigDecimal(2), rs.getString(3)),
-                portfolioId, assetId, type, date, quantity);
+    java.util.Map<Key,List<Candidate>> pending(long portfolio) {
+        var result = new java.util.HashMap<Key,List<Candidate>>();
+        jdbc.query("""
+                SELECT asset_id,income_type,expected_payment_date,quantity,id,expected_net_amount,institution
+                FROM b3_expected_incomes WHERE portfolio_id=? AND matched_income_id IS NULL
+                """, rs -> {
+            var key = new Key(rs.getLong(1), rs.getString(2), rs.getDate(3).toLocalDate(), rs.getBigDecimal(4));
+            result.computeIfAbsent(key, ignored -> new java.util.ArrayList<>())
+                    .add(new Candidate(rs.getLong(5),rs.getBigDecimal(6),rs.getString(7)));
+        }, portfolio);
+        return result;
+    }
+
+    static Match match(List<Candidate> candidates, BigDecimal credited, String institution) {
         if (candidates.isEmpty()) return Match.none();
         // The B3 institution must agree. A missing institution cannot establish identity.
         String source = normalize(institution);

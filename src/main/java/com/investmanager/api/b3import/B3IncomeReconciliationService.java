@@ -1,6 +1,5 @@
 package com.investmanager.api.b3import;
 
-import com.investmanager.api.asset.Asset;
 import com.investmanager.api.asset.repository.AssetRepository;
 import com.investmanager.api.income.Income;
 import com.investmanager.api.income.repository.IncomeRepository;
@@ -11,18 +10,14 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
-import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
-import java.util.regex.Pattern;
 
 /** IM-054: correspondência de ativos e suspeitas de repetição, SEM GRAVAÇÃO. */
 @Service
 public class B3IncomeReconciliationService {
-    private static final Pattern TICKER = Pattern.compile("(?:^|[^A-Z0-9])([A-Z]{4}[0-9]{1,2}[A-Z]?)(?=$|[^A-Z0-9])");
     private final B3IncomePreviewService previews;
     private final PortfolioRepository portfolios;
     private final AssetRepository assets;
@@ -40,100 +35,98 @@ public class B3IncomeReconciliationService {
 
     @Transactional(readOnly = true)
     public B3IncomeReconciliationResponse reconcile(MultipartFile file, Long portfolioId, Long userId) {
+        return reconcile(file, portfolioId, userId, Map.of());
+    }
+
+    @Transactional(readOnly = true)
+    public B3IncomeReconciliationResponse reconcile(MultipartFile file, Long portfolioId, Long userId,
+                                                      Map<Integer,String> choices) {
         if (portfolioId == null || userId == null || portfolios.findByIdAndUserId(portfolioId, userId).isEmpty())
             throw new IllegalArgumentException("Carteira não encontrada ou não pertence ao usuário autenticado.");
         var preview = previews.preview(file);
-        Map<PaymentGroup, List<B3IncomePreviewRow>> payments = preview.rows().stream()
-                .filter(row -> row.errors().isEmpty() && row.paymentDate() != null
-                        && row.quantity() != null && row.creditedAmount() != null)
-                .collect(Collectors.groupingBy(row -> paymentGroup(row, ticker(row.product()))));
-        var rows = new ArrayList<B3IncomeReconciliationResponse.Row>();
-        int identified = 0, blocked = 0, review = 0;
+        var identities = B3IncomeClassification.identities(assets, preview.rows().stream().map(B3IncomePreviewRow::product));
+        var existing = incomes.findByPortfolioIdOrderByPaymentDateAscIdAsc(portfolioId).stream()
+                .collect(Collectors.groupingBy(i -> i.getAsset().getId()));
+        var pending = forecasts.pending(portfolioId);
+        var groups = new java.util.HashMap<PaymentGroup,List<B3IncomePreviewRow>>();
         for (var row : preview.rows()) {
-            String ticker = ticker(row.product());
-            Long assetId = null;
-            String status;
-            List<String> messages = new ArrayList<>(row.errors());
-            B3IncomeForecastMatcher.Match forecast = B3IncomeForecastMatcher.Match.none();
-            if (!messages.isEmpty() || row.paymentDate() == null || row.quantity() == null || row.creditedAmount() == null) {
-                status = "BLOCKED";
-            } else if (ticker == null) {
-                status = "BLOCKED";
-                messages.add("Não foi possível identificar um ticker inequívoco no produto B3.");
-            } else {
-                List<Asset> matches = assets.findByNormalizedTicker(ticker);
-                if (matches.size() != 1) {
-                    status = "BLOCKED";
-                    messages.add(matches.isEmpty() ? "Ativo não cadastrado: " + ticker : "Ticker ambíguo: " + ticker);
-                } else {
-                    Asset asset = matches.get(0);
-                    assetId = asset.getId();
-                    identified++;
-                    // Igualdade de valores é apenas suspeita: não há ID do pagamento no extrato.
-                    boolean suspected = incomes.findByPortfolioIdAndAssetIdOrderByBaseDateAscIdAsc(portfolioId, assetId)
-                            .stream().anyMatch(existing -> samePayment(existing, row));
-                    var similarLines = payments.getOrDefault(paymentGroup(row, ticker), List.of()).stream()
-                            .filter(other -> other.excelRow() != row.excelRow()
-                                    && other.creditedAmount().subtract(row.creditedAmount()).abs()
-                                        .compareTo(new BigDecimal("0.01")) <= 0)
-                            .map(other -> Integer.toString(other.excelRow())).toList();
-                    if (!similarLines.isEmpty()) {
-                        suspected = true;
-                        messages.add("Possível duplicidade no arquivo com a(s) linha(s) "
-                                + String.join(", ", similarLines) + ". Confira esses pagamentos antes de importar.");
-                    }
-                    status = suspected ? "POSSIBLE_DUPLICATE" : "READY";
-                    messages.add(suspected
-                            ? "Pagamento semelhante encontrado no histórico ou no arquivo. Exige conferência."
-                            : "Crédito registrado na B3; confirme o valor recebido antes de importar.");
-                    if (!suspected) {
-                        forecast = forecasts.classify(portfolioId, assetId, row.type(), row.paymentDate(),
-                                row.quantity(), row.creditedAmount(), row.institution());
-                        switch (forecast.status()) {
-                            case "EXACT" -> messages.add("Previsão B3 correspondente identificada; será baixada após a confirmação do recebimento.");
-                            case "DIFFERENT_AMOUNT" -> {
-                                status = "REVIEW_AMOUNT";
-                                messages.add("Valor previsto diferente do crédito recebido; confira e autorize explicitamente a diferença.");
-                            }
-                            case "AMBIGUOUS" -> {
-                                status = "BLOCKED";
-                                messages.add("Previsão B3 ambígua ou instituição divergente; conciliação automática bloqueada.");
-                            }
-                            default -> { }
-                        }
-                    }
-                    if (row.unitPrice() != null && row.quantity().multiply(row.unitPrice())
-                            .subtract(row.creditedAmount()).abs().compareTo(new BigDecimal("0.02")) > 0)
-                        messages.add("Valor creditado diferente do bruto calculado; preservar o líquido recebido.");
-                }
-            }
-            if ("BLOCKED".equals(status)) blocked++; else review++;
-            rows.add(new B3IncomeReconciliationResponse.Row(row.excelRow(), ticker, assetId, status,
-                    List.copyOf(messages), forecast.expectedId(), forecast.expectedAmount()));
+            var ticker = B3IncomeClassification.ticker(row.product());
+            var matches = ticker == null ? List.<AssetRepository.IncomeIdentity>of() : identities.getOrDefault(ticker, List.of());
+            if (matches.size() == 1 && valid(row))
+                groups.computeIfAbsent(key(row, matches.getFirst().getAssetId()), ignored -> new ArrayList<>()).add(row);
         }
-        return new B3IncomeReconciliationResponse(portfolioId, rows.size(), identified, review, blocked, List.copyOf(rows));
+        var rows = new ArrayList<B3IncomeReconciliationResponse.Row>();
+        int identified = 0, blocked = 0;
+        for (var row : preview.rows()) {
+            String ticker = B3IncomeClassification.ticker(row.product());
+            var matches = ticker == null ? List.<AssetRepository.IncomeIdentity>of() : identities.getOrDefault(ticker, List.of());
+            var asset = matches.size() == 1 ? matches.getFirst() : null;
+            String status = "BLOCKED";
+            List<String> messages = new ArrayList<>(row.errors());
+            var forecast = B3IncomeForecastMatcher.Match.none();
+            var decision = new B3IncomeClassification("REVIEW", null, "Confirme o instrumento e os dados do extrato.");
+            if (asset == null) {
+                messages.add(ticker == null ? "Produto sem ticker inequívoco." :
+                        matches.isEmpty() ? "Ativo não cadastrado: " + ticker : "Ticker ambíguo: " + ticker);
+            } else if (valid(row)) {
+                identified++;
+                long id = asset.getAssetId();
+                if (!ticker.equals(asset.getTicker())) messages.add("Código histórico vinculado a " + asset.getTicker() + ".");
+                decision = B3IncomeClassification.decide(asset.getAssetClass(),
+                        B3IncomeClassification.movement(row.movement()), choices.get(row.excelRow()));
+                boolean suspected = existing.getOrDefault(id,List.of()).stream().anyMatch(i -> samePayment(i,row));
+                var similar = groups.get(key(row,id)).stream().filter(other -> other.excelRow()!=row.excelRow()
+                        && other.creditedAmount().subtract(row.creditedAmount()).abs().compareTo(CENT)<=0)
+                        .limit(10).map(other -> Integer.toString(other.excelRow())).toList();
+                if (!similar.isEmpty()) messages.add("Possível duplicidade com "
+                        + (similar.size() == 1 ? "a linha " : "as linhas ") + String.join(", ",similar) + ".");
+                if (suspected || !similar.isEmpty()) {
+                    status = "POSSIBLE_DUPLICATE";
+                    messages.add("Pagamento semelhante no histórico ou no arquivo, mesmo que o tipo seja diferente.");
+                } else if (decision.type() != null) {
+                    var key = new B3IncomeForecastMatcher.Key(id,decision.type(),row.paymentDate(),row.quantity());
+                    forecast = B3IncomeForecastMatcher.match(pending.getOrDefault(key,List.of()),row.creditedAmount(),row.institution());
+                    status = "READY";
+                    switch (forecast.status()) {
+                        case "EXACT" -> messages.add("Previsão correspondente será baixada após a confirmação.");
+                        case "DIFFERENT_AMOUNT" -> {
+                            status = "REVIEW_AMOUNT";
+                            messages.add("Valor previsto diferente. Confira e autorize a diferença.");
+                        }
+                        case "AMBIGUOUS" -> {
+                            status = "BLOCKED";
+                            messages.add("Previsão ambígua ou instituição divergente.");
+                        }
+                        default -> messages.add("Confira o valor efetivamente recebido.");
+                    }
+                }
+                if (row.unitPrice() != null && row.quantity().multiply(row.unitPrice())
+                        .subtract(row.creditedAmount()).abs().compareTo(new BigDecimal("0.02")) > 0)
+                    messages.add("Valor creditado diferente do bruto calculado. Preservar o líquido recebido.");
+            }
+            if ("BLOCKED".equals(status)) blocked++;
+            rows.add(new B3IncomeReconciliationResponse.Row(row.excelRow(),ticker,asset == null ? null : asset.getAssetId(),
+                    status,List.copyOf(messages),forecast.expectedId(),forecast.expectedAmount(),
+                    asset == null ? null : asset.getAssetClass(),decision.status(),decision.type(),decision.reason(),
+                    asset != null && B3IncomeClassification.isUnit(asset.getAssetClass(), asset.getAssetName()),
+                    row.creditedAmount() == null ? null : row.creditedAmount().toPlainString()));
+        }
+        return new B3IncomeReconciliationResponse(portfolioId,rows.size(),identified,rows.size()-blocked,blocked,List.copyOf(rows));
     }
 
-    private record PaymentGroup(String ticker, LocalDate date, String type, BigDecimal quantity) {}
-
-    private static PaymentGroup paymentGroup(B3IncomePreviewRow row, String ticker) {
-        return new PaymentGroup(ticker, row.paymentDate(), row.type(), row.quantity().stripTrailingZeros());
+    private static final BigDecimal CENT = new BigDecimal("0.01");
+    private record PaymentGroup(long asset, LocalDate date, BigDecimal quantity) {}
+    private static PaymentGroup key(B3IncomePreviewRow row, long asset) {
+        return new PaymentGroup(asset,row.paymentDate(),row.quantity().stripTrailingZeros());
+    }
+    private static boolean valid(B3IncomePreviewRow row) {
+        return row.errors().isEmpty() && row.paymentDate()!=null && row.quantity()!=null && row.creditedAmount()!=null;
     }
 
-    private static String ticker(String product) {
-        String normalized = Normalizer.normalize(product == null ? "" : product, Normalizer.Form.NFD)
-                .replaceAll("\\p{M}+", "").toUpperCase(Locale.ROOT);
-        var matcher = TICKER.matcher(normalized);
-        if (!matcher.find()) return null;
-        String first = matcher.group(1);
-        return matcher.find() ? null : first; // mais de um ticker: exige intervenção
-    }
-
-    private static boolean samePayment(Income existing, B3IncomePreviewRow row) {
+    static boolean samePayment(Income existing, B3IncomePreviewRow row) {
         if (existing.getPaymentDate() == null || existing.getType() == null ||
                 existing.getAmountPerUnit() == null || existing.getQuantity() == null) return false;
         return existing.getPaymentDate().equals(row.paymentDate())
-                && existing.getType().name().equals(row.type())
                 && existing.getQuantity().compareTo(row.quantity()) == 0
                 && (existing.getTotalAmount() == null
                         ? existing.getAmountPerUnit().multiply(existing.getQuantity()) : existing.getTotalAmount())

@@ -58,6 +58,12 @@ public final class B3TradingCalendar {
 
     void forget(int year) { observed.remove(year); }
 
+    void replace(int year, Collection<LocalDate> dates) {
+        Set<LocalDate> replacement = ConcurrentHashMap.newKeySet();
+        replacement.addAll(dates);
+        observed.put(year, replacement);
+    }
+
     private boolean observed(LocalDate date) {
         return observed.getOrDefault(date.getYear(), Set.of()).contains(date);
     }
