@@ -35,6 +35,18 @@ class HistoricalAssetQuoteServiceTest {
         return new Transaction(new Portfolio(),asset,TransactionType.BUY,
                 new BigDecimal("5"),new BigDecimal("100"),start);
     }
+    @Test void newlyOpenedTickerWithoutQuotesCanLimitButNeverExtendCoverage() {
+        var stock = asset(AssetType.STOCK);
+        when(stock.getTicker()).thenReturn("NEWX3");
+        var daily = PortfolioHistoryGranularity.DAILY;
+        when(stocks.getHistoricalQuotes("NEWX3",start,end,daily))
+                .thenThrow(new com.investmanager.api.quote.exception.QuoteNotFoundException("NEWX3"))
+                .thenThrow(new com.investmanager.api.shared.integration.ExternalIntegrationException(504,"timeout"));
+        assertTrue(service.quotes(1L,stock,List.of(purchase(stock)),start,end,daily).isEmpty());
+        assertThrows(com.investmanager.api.shared.integration.ExternalIntegrationException.class,
+                () -> service.quotes(1L,stock,List.of(purchase(stock)),start,end,daily));
+    }
+
     @Test void batchesOnlyExchangeTradedAssetsWithoutCallingOtherProviders() {
         var stock = asset(AssetType.STOCK);
         var fii = asset(AssetType.FII);

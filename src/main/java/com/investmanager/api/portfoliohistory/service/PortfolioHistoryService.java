@@ -150,13 +150,6 @@ public class PortfolioHistoryService {
         PortfolioHistoryDateRange effectiveRange = new PortfolioHistoryDateRange(
                 effectiveStartDate, dateRange.endDate());
 
-        List<LocalDate> historyDates =
-                dateGenerator.generate(
-                        effectiveRange.startDate(),
-                        effectiveRange.endDate(),
-                        granularity
-                );
-
         Map<Asset, List<Transaction>> transactionsByAsset =
                 transactions.stream()
                         .collect(
@@ -177,10 +170,15 @@ public class PortfolioHistoryService {
                 effectiveRange.startDate(), effectiveRange.endDate(), quotesByAsset, transactionsByAsset,
                 positionCalculator, historicalQuoteService.calendar());
         LocalDate confirmedEnd = coverage.end();
+        if (coverage.interruption() != null && confirmedEnd.isBefore(effectiveRange.startDate()))
+            throw new HistoricalQuoteUnavailableException(coverage.interruption().ticker(), coverage.interruption().date());
         quotesByAsset.replaceAll((asset, quotes) -> quoteResolver.index(quotes));
 
+        // Append the actual cutoff even when the weekly/monthly cadence ends earlier.
+        List<LocalDate> historyDates = confirmedEnd.isBefore(effectiveStartDate) ? List.of()
+                : dateGenerator.generate(effectiveStartDate, confirmedEnd, granularity);
         List<PortfolioHistoryPoint> points =
-                historyDates.stream().filter(date -> !date.isAfter(confirmedEnd))
+                historyDates.stream()
                         .map(date ->
                                 calculateHistoryPoint(
                                         date,

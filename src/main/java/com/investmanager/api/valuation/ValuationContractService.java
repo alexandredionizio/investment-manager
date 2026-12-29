@@ -31,6 +31,14 @@ public class ValuationContractService {
         return contracts.findByPortfolioIdAndAssetId(portfolioId,assetId)
                 .map(c -> json.readValue(c.getTermsJson(),ValuationTerms.class)).orElse(null);
     }
+    /** One read for a previously authorized portfolio. Decode independently to isolate malformed contracts. */
+    public java.util.function.Function<Long, ValuationTerms> historicalTerms(Long portfolioId, java.util.List<Long> ids) {
+        if (ids.isEmpty()) return id -> null;
+        var terms = contracts.findByPortfolioIdAndAssetIdIn(portfolioId, ids).stream().collect(
+                java.util.stream.Collectors.toMap(ValuationContract::getAssetId, ValuationContract::getTermsJson));
+        return id -> terms.containsKey(id) ? json.readValue(terms.get(id), ValuationTerms.class) : null;
+    }
+
     @Transactional
     public ValuationTerms save(Long portfolioId, Long assetId, Long userId, ValuationTerms terms) {
         authorize(portfolioId,userId);

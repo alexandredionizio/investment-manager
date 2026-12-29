@@ -1,6 +1,7 @@
 package com.investmanager.api.income.repository;
 
 import com.investmanager.api.income.Income;
+import org.springframework.data.jpa.repository.EntityGraph;
 import org.springframework.data.jpa.repository.JpaRepository;
 
 import java.time.LocalDate;
@@ -27,6 +28,7 @@ public interface IncomeRepository extends JpaRepository<Income, Long> {
             Long userId
     );
 
+    @EntityGraph(attributePaths = "asset")
     List<Income> findByPortfolioIdAndPortfolioUserIdOrderByPaymentDateAscIdAsc(
             Long portfolioId,
             Long userId

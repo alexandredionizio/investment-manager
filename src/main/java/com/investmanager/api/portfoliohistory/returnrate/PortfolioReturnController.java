@@ -3,6 +3,8 @@ package com.investmanager.api.portfoliohistory.returnrate;
 import com.investmanager.api.portfoliohistory.model.PortfolioHistoryPeriod;
 import com.investmanager.api.asset.AssetType;
 import java.util.ArrayList;
+import com.investmanager.api.portfoliohistory.service.HistoricalAvailability.Interruption;
+import com.investmanager.api.portfoliohistory.model.PortfolioHistoryDateRange;
 import java.util.List;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
@@ -92,70 +94,80 @@ public class PortfolioReturnController {
         );
     }
 
-    /** Each class is isolated so missing historical coverage in one class cannot fabricate another class return. */
     @GetMapping("/by-class")
     public ResponseEntity<List<ClassReturnResponse>> returnsByClass(
-            @PathVariable Long portfolioId,
-            @RequestParam PortfolioHistoryPeriod period,
-            Authentication authentication) {
-        Long userId = Long.valueOf(authentication.getName());
-        portfolioReturnService.validateOwnership(portfolioId, userId);
-        List<ClassReturnResponse> result = new ArrayList<>();
-        for (AssetType assetClass : AssetType.values()) {
-            try {
-                PortfolioReturnResponse value = portfolioReturnService.getReturnsForClass(
-                        portfolioId, userId, period, null, null, LocalDate.now(), assetClass);
-                boolean available = !value.incomplete() && value.totalReturn() != null;
-                result.add(new ClassReturnResponse(assetClass, available ? "AVAILABLE" : "UNAVAILABLE",
-                        available ? value.totalReturn() : null, value.startDate(), value.endDate(),
-                        available ? null : value.incomplete() ? "Histórico incompleto até " + value.endDate() : "Sem histórico suficiente para calcular a rentabilidade desta classe."));
-            } catch (com.investmanager.api.portfolio.exception.PortfolioNotFoundException e) {
-                throw e;
-            } catch (HistoricalQuoteUnavailableException | com.investmanager.api.valuation.ValuationUnavailableException e) {
-                // The ticker/date or confirmed source limit is safe to expose. No provider response or credentials.
-                result.add(new ClassReturnResponse(assetClass, "UNAVAILABLE", null, null, null, e.getMessage()));
-            } catch (RuntimeException e) {
-                // Do not disguise unexpected failures as successful calculations or expose internal exceptions.
-                result.add(new ClassReturnResponse(assetClass, "UNAVAILABLE", null, null, null,
-                        "Falha ao obter histórico confirmado desta classe; consulte os logs do backend."));
+            @PathVariable Long portfolioId, @RequestParam PortfolioHistoryPeriod period, Authentication authentication) {
+        var batch = portfolioReturnService.breakdown(portfolioId, Long.valueOf(authentication.getName()), period, null);
+        var result = new ArrayList<ClassReturnResponse>();
+        for (AssetType type : AssetType.values()) {
+            var assets = batch.assetIds(type).stream().map(id -> assetResult(batch, id)).toList();
+            if (assets.size() == 1 && !batch.hasPaymentsWithoutTrades(type)) {
+                var only = assets.getFirst();
+                result.add(new ClassReturnResponse(type, only.status(), only.totalReturn(), only.startDate(),
+                        only.endDate(), only.reason(), only.requested(), only.interruption(), assets));
+                continue;
             }
+            var value = evaluate(batch, () -> batch.forClass(type));
+            result.add(new ClassReturnResponse(type, value.status(), value.totalReturn(), value.startDate(),
+                    value.endDate(), value.reason(), batch.requestedRange(), value.interruption(), assets));
         }
         return ResponseEntity.ok(result);
     }
 
-    /** Scope by the already authorized portfolio; returns only verified historical data for this asset. */
     @GetMapping("/by-asset/{assetId}")
     public ResponseEntity<AssetReturnResponse> returnsByAsset(
-            @PathVariable Long portfolioId,
-            @PathVariable Long assetId,
-            @RequestParam PortfolioHistoryPeriod period,
-            Authentication authentication) {
-        Long userId = Long.valueOf(authentication.getName());
+            @PathVariable Long portfolioId, @PathVariable Long assetId,
+            @RequestParam PortfolioHistoryPeriod period, Authentication authentication) {
+        var batch = portfolioReturnService.breakdown(portfolioId, Long.valueOf(authentication.getName()), period, assetId);
+        return ResponseEntity.ok(assetResult(batch, assetId));
+    }
+
+    private AssetReturnResponse assetResult(PortfolioReturnBreakdown batch, Long id) {
+        var value = evaluate(batch, () -> batch.forAsset(id));
+        return new AssetReturnResponse(id, value.status(), value.totalReturn(), value.startDate(),
+                value.endDate(), value.reason(), batch.requestedRange(), value.interruption());
+    }
+
+    private record Result(String status, java.math.BigDecimal totalReturn, LocalDate startDate, LocalDate endDate,
+                          String reason, Interruption interruption) {
+        Result(String status, java.math.BigDecimal rate, LocalDate start, LocalDate end, String reason) {
+            this(status, rate, start, end, reason, null);
+        }
+    }
+
+    private Result evaluate(PortfolioReturnBreakdown batch, java.util.function.Supplier<PortfolioReturnResponse> calculation) {
+        var range = batch.requestedRange();
+        var start = range == null ? null : range.startDate();
+        var end = range == null ? null : range.endDate();
         try {
-            PortfolioReturnResponse value = portfolioReturnService.getReturnsForAsset(
-                    portfolioId, userId, period, null, null, LocalDate.now(), assetId);
-            boolean available = !value.incomplete() && value.totalReturn() != null;
-            return ResponseEntity.ok(new AssetReturnResponse(assetId,
-                    available ? "AVAILABLE" : "UNAVAILABLE", available ? value.totalReturn() : null,
-                    value.startDate(), value.endDate(),
-                    available ? null : value.incomplete() ? "Histórico incompleto até " + value.endDate() : "Sem histórico suficiente para este ativo."));
-        } catch (com.investmanager.api.portfolio.exception.PortfolioNotFoundException e) {
-            throw e;
-        } catch (HistoricalQuoteUnavailableException | com.investmanager.api.valuation.ValuationUnavailableException e) {
-            return ResponseEntity.ok(new AssetReturnResponse(assetId, "UNAVAILABLE", null,
-                    null, null, e.getMessage()));
-        } catch (RuntimeException e) {
-            // Never turn unavailable quotes into a fabricated zero rate or expose internal exceptions.
-            return ResponseEntity.ok(new AssetReturnResponse(assetId, "UNAVAILABLE", null,
-                    null, null, "Falha ao obter histórico confirmado deste ativo; consulte os logs do backend."));
+            var value = calculation.get();
+            if (value == null) return new Result("UNAVAILABLE", null, start, end, "Sem base de comparação.");
+            var gap = value.interruption();
+            var reason = value.totalReturn() == null ? "Sem base de comparação suficiente." : null;
+            if (gap != null && value.totalReturn() == null)
+                reason = gap.ticker() + (gap.internal() ? " · Lacuna interna em " : " · Histórico insuficiente em ") + gap.date();
+            return new Result(value.status(), value.totalReturn(), value.startDate(), value.endDate(), reason, gap);
+        } catch (com.investmanager.api.portfolio.exception.PortfolioNotFoundException ex) {
+            throw ex;
+        } catch (HistoricalQuoteUnavailableException | com.investmanager.api.valuation.ValuationUnavailableException
+                | com.investmanager.api.quote.exception.UnsupportedAssetQuoteException ex) {
+            return new Result("UNAVAILABLE", null, start, end, ex.getMessage());
+        } catch (com.investmanager.api.shared.integration.ExternalIntegrationException ex) {
+            return new Result("UNAVAILABLE", null, start, end, "Falha na consulta à fonte histórica. Tente novamente.");
+        } catch (com.investmanager.api.quote.exception.QuoteNotFoundException ex) {
+            return new Result("UNAVAILABLE", null, start, end, "A fonte não forneceu cotações no período.");
+        } catch (RuntimeException ex) {
+            org.slf4j.LoggerFactory.getLogger(getClass()).warn("scopedReturnFailure type={}", ex.getClass().getSimpleName());
+            return new Result("UNAVAILABLE", null, start, end, "Não foi possível calcular a rentabilidade no período.");
         }
     }
 
     public record AssetReturnResponse(Long assetId, String status,
             java.math.BigDecimal totalReturn, LocalDate startDate, LocalDate endDate,
-            String reason) { }
+            String reason, PortfolioHistoryDateRange requested, Interruption interruption) { }
 
     public record ClassReturnResponse(AssetType assetClass, String status,
-            java.math.BigDecimal totalReturn, LocalDate startDate, LocalDate endDate, String reason) { }
+            java.math.BigDecimal totalReturn, LocalDate startDate, LocalDate endDate, String reason,
+            PortfolioHistoryDateRange requested, Interruption interruption, List<AssetReturnResponse> assets) { }
 
 }

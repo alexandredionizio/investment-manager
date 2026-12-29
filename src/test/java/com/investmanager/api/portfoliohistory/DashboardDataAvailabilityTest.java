@@ -420,6 +420,30 @@ class DashboardDataAvailabilityTest {
         assertThat(returns.getReturns(1L,10L,PortfolioHistoryPeriod.ALL,null,null,next).endDate()).isEqualTo(next);
     }
 
+    @ParameterizedTest
+    @EnumSource(value = PortfolioHistoryPeriod.class, names = {"ONE_MONTH", "ONE_YEAR", "ALL"})
+    void chartsAndCardsReachExactlyTheLastConfirmedSession(PortfolioHistoryPeriod period) {
+        var start = LocalDate.of(2025,11,3);
+        var cutoff = LocalDate.of(2026,12,23);
+        var through = LocalDate.of(2026,12,29);
+        var calendar = new com.investmanager.api.quote.service.B3TradingCalendar();
+        asset.setType(com.investmanager.api.asset.AssetType.STOCK);
+        activity(buy(start));
+        prices(start.datesUntil(cutoff.plusDays(1)).filter(calendar::session)
+                .map(day -> new HistoricalQuote(day,day.equals(cutoff) ? new BigDecimal("11") : BigDecimal.TEN))
+                .toArray(HistoricalQuote[]::new));
+        var card = returns.getReturns(1L,10L,period,null,null,through);
+        var chart = history.getHistory(1L,10L,period,null,null,through);
+        assertThat(card.status()).isEqualTo("PARTIAL");
+        assertThat(card.endDate()).isEqualTo(cutoff);
+        assertThat(card.totalReturn()).isEqualByComparingTo("0.10");
+        assertThat(card.interruption().date()).isEqualTo(LocalDate.of(2026,12,28));
+        assertThat(chart.endDate()).isEqualTo(cutoff);
+        assertThat(chart.points().getLast().date()).isEqualTo(cutoff);
+        assertThat(chart.points().getLast().value()).isEqualByComparingTo("1100");
+        assertThat(chart.points().stream().filter(p -> p.date().equals(cutoff))).hasSize(1);
+    }
+
     private Transaction buy(LocalDate date) {
         return new Transaction(portfolio, asset, TransactionType.BUY, new BigDecimal("100"), BigDecimal.TEN, date);
     }

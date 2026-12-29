@@ -13,6 +13,7 @@ public class ValuationContract {
     public ValuationContract(Long portfolioId, Long assetId, String termsJson) {
         this.portfolioId=portfolioId; this.assetId=assetId; this.termsJson=termsJson;
     }
+    public Long getAssetId() { return assetId; }
     public String getTermsJson() { return termsJson; }
     public void setTermsJson(String value) { termsJson=value; }
 }

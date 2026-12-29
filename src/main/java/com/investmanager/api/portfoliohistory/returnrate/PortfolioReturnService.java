@@ -1,7 +1,6 @@
 package com.investmanager.api.portfoliohistory.returnrate;
 
 import com.investmanager.api.asset.Asset;
-import com.investmanager.api.asset.AssetType;
 import com.investmanager.api.income.Income;
 import com.investmanager.api.income.service.IncomePaymentPolicy;
 import com.investmanager.api.income.repository.IncomeRepository;
@@ -118,73 +117,35 @@ public class PortfolioReturnService {
 
         // The comparison and card share only an overlapping calculation in the same opening.
         String trace = IntegrationBudgetFilter.trace();
-        if (trace == null) return getReturnsForClass(portfolioId, userId, period, customStartDate, customEndDate, endDate, null);
         validatePortfolioOwnership(portfolioId, userId);
+        if (trace == null) return calculateReturns(portfolioId, userId, period, customStartDate, customEndDate, endDate);
         var key = new Opening(trace, portfolioId, userId, period, customStartDate, customEndDate, endDate);
         return openings.load(key, Long.MAX_VALUE, () -> calculateReturns(portfolioId, userId, period,
-                customStartDate, customEndDate, endDate, null, null));
+                customStartDate, customEndDate, endDate));
     }
 
-    public PortfolioReturnResponse getReturnsForClass(
-            Long portfolioId,
-            Long userId,
-            PortfolioHistoryPeriod period,
-            LocalDate customStartDate,
-            LocalDate customEndDate,
-            LocalDate endDate,
-            AssetType assetClass) {
-
-        return getReturnsScoped(portfolioId, userId, period, customStartDate,
-                customEndDate, endDate, assetClass, null);
-    }
-
-    /** Same historical TWR methodology, scoped to one instrument within the authorized portfolio. */
-    public PortfolioReturnResponse getReturnsForAsset(
-            Long portfolioId, Long userId, PortfolioHistoryPeriod period,
-            LocalDate customStartDate, LocalDate customEndDate,
-            LocalDate endDate, Long assetId) {
-        if (assetId == null || assetId <= 0) {
-            throw new IllegalArgumentException("Ativo inválido");
-        }
-        return getReturnsScoped(portfolioId, userId, period, customStartDate,
-                customEndDate, endDate, null, assetId);
-    }
-
-    private PortfolioReturnResponse getReturnsScoped(
-            Long portfolioId, Long userId, PortfolioHistoryPeriod period,
-            LocalDate customStartDate, LocalDate customEndDate,
-            LocalDate endDate, AssetType assetClass, Long assetId) {
-
+    PortfolioReturnBreakdown breakdown(Long portfolioId, Long userId, PortfolioHistoryPeriod period, Long assetId) {
         validatePortfolioOwnership(portfolioId, userId);
-        return calculateReturns(portfolioId, userId, period, customStartDate, customEndDate, endDate, assetClass, assetId);
+        var end = incomePaymentPolicy.today();
+        var transactions = transactionRepository.findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(
+                portfolioId, userId).stream()
+                .filter(t -> !t.getTransactionDate().isAfter(end) && (assetId == null || assetId.equals(t.getAsset().getId())))
+                .toList();
+        var payments = incomeRepository.findByPortfolioIdAndPortfolioUserIdOrderByPaymentDateAscIdAsc(portfolioId, userId);
+        var range = dateRangeResolver.resolve(period, end, null, null,
+                transactions.isEmpty() ? null : transactions.getFirst().getTransactionDate());
+        return new PortfolioReturnBreakdown(this, portfolioId, range, transactions, payments,
+                historicalAssetQuoteService, historicalQuoteService.calendar(), positionCalculator, quoteResolver);
     }
 
-    private PortfolioReturnResponse calculateReturns(
-            Long portfolioId, Long userId, PortfolioHistoryPeriod period,
-            LocalDate customStartDate, LocalDate customEndDate,
-            LocalDate endDate, AssetType assetClass, Long assetId) {
+    private PortfolioReturnResponse calculateReturns(Long portfolioId, Long userId, PortfolioHistoryPeriod period,
+            LocalDate customStartDate, LocalDate customEndDate, LocalDate endDate) {
         long requestStarted = System.nanoTime();
-        List<Transaction> transactions =
-                transactionRepository
-                        .findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(
-                                portfolioId,
-                                userId
-                        ).stream()
-                        .filter(transaction -> (assetClass == null || transaction.getAsset().getType() == assetClass)
-                                && (assetId == null || assetId.equals(transaction.getAsset().getId())))
-                        .toList();
-
-        LocalDate paymentCutoff = incomePaymentPolicy.today();
-        List<Income> incomes =
-                incomeRepository
-                        .findByPortfolioIdAndPortfolioUserIdOrderByPaymentDateAscIdAsc(
-                                portfolioId,
-                                userId
-                        ).stream()
-                        .filter(income -> !income.getPaymentDate().isAfter(paymentCutoff))
-                        .filter(income -> (assetClass == null || income.getAsset().getType() == assetClass)
-                                && (assetId == null || assetId.equals(income.getAsset().getId())))
-                        .toList();
+        var transactions = transactionRepository.findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(
+                portfolioId, userId);
+        var paymentCutoff = incomePaymentPolicy.today();
+        var incomes = incomeRepository.findByPortfolioIdAndPortfolioUserIdOrderByPaymentDateAscIdAsc(portfolioId, userId)
+                .stream().filter(i -> !i.getPaymentDate().isAfter(paymentCutoff)).toList();
 
         LocalDate firstTransactionDate =
                 transactions.isEmpty()
@@ -221,13 +182,6 @@ public class PortfolioReturnService {
                         dateRange.endDate()
                 );
 
-        List<LocalDate> returnDates =
-                dateGenerator.generate(
-                        effectiveDateRange.startDate(),
-                        effectiveDateRange.endDate(),
-                        PortfolioHistoryGranularity.DAILY
-                );
-
         Map<Asset, List<Transaction>> transactionsByAsset =
                 transactions.stream()
                         .collect(
@@ -243,12 +197,41 @@ public class PortfolioReturnService {
                         transactionsByAsset,
                         effectiveDateRange
                 );
-        var coverage = HistoricalAvailability.coverage(
+        var coverage = HistoricalAvailability.forReturns(
                 effectiveDateRange.startDate(), effectiveDateRange.endDate(), quotesByAsset, transactionsByAsset,
                 positionCalculator, historicalQuoteService.calendar());
-        LocalDate confirmedEnd = coverage.end();
         quotesByAsset.replaceAll((asset, quotes) -> quoteResolver.index(quotes));
         long calculationStarted = System.nanoTime();
+        var result = calculateSeries(portfolioId, effectiveDateRange, transactions, incomes,
+                transactionsByAsset, quotesByAsset, coverage, dateRange);
+        long completed = System.nanoTime();
+        log.info("portfolioReturnTiming period={} points={} preparationMs={} quotesMs={} calculationMs={} totalMs={} trace={} from={} to={}",
+                period, result.points().size(), (quotesStarted - requestStarted) / 1_000_000,
+                (calculationStarted - quotesStarted) / 1_000_000,
+                (completed - calculationStarted) / 1_000_000, (completed - requestStarted) / 1_000_000,
+                IntegrationBudgetFilter.trace(), effectiveStartDate, result.endDate());
+        return result;
+    }
+
+    // Same opening basis, cash flows, daily precision and chaining for every scope.
+    PortfolioReturnResponse calculateSeries(Long portfolioId, PortfolioHistoryDateRange effectiveDateRange,
+            List<Transaction> transactions, List<Income> incomes, Map<Asset, List<Transaction>> transactionsByAsset,
+            Map<Asset, List<HistoricalQuote>> quotesByAsset, HistoricalAvailability.Coverage coverage,
+            PortfolioHistoryDateRange requested) {
+        LocalDate firstTransactionDate = transactions.getFirst().getTransactionDate();
+        LocalDate confirmedEnd = coverage.end();
+        if (coverage.interruption() != null && (coverage.interruption().internal()
+                || confirmedEnd.isBefore(effectiveDateRange.startDate()))) {
+            return new PortfolioReturnResponse(portfolioId, effectiveDateRange.startDate(),
+                    confirmedEnd.isBefore(effectiveDateRange.startDate()) ? requested.endDate() : confirmedEnd,
+                    null, List.of(), true, coverage.interruption(), requested);
+        }
+        List<LocalDate> returnDates =
+                dateGenerator.generate(
+                        effectiveDateRange.startDate(),
+                        confirmedEnd,
+                        PortfolioHistoryGranularity.DAILY
+                );
 
         Map<LocalDate, PortfolioDailyMovements> movementsByDate =
                 movementsCalculator
@@ -350,20 +333,13 @@ public class PortfolioReturnService {
         }
 
         BigDecimal totalReturn = accumulatedReturn.value();
-        long completed = System.nanoTime();
-        log.info("portfolioReturnTiming period={} points={} preparationMs={} quotesMs={} calculationMs={} totalMs={} trace={} from={} to={}",
-                period, points.size(), (quotesStarted - requestStarted) / 1_000_000,
-                (calculationStarted - quotesStarted) / 1_000_000,
-                (completed - calculationStarted) / 1_000_000, (completed - requestStarted) / 1_000_000,
-                IntegrationBudgetFilter.trace(), effectiveStartDate, confirmedEnd);
-
         return new PortfolioReturnResponse(
                 portfolioId,
                 effectiveDateRange.startDate(),
                 confirmedEnd,
                 hasReturnBasis ? totalReturn : null,
                 hasReturnBasis ? points : List.of(),
-                confirmedEnd.isBefore(effectiveDateRange.endDate()), coverage.interruption()
+                confirmedEnd.isBefore(effectiveDateRange.endDate()), coverage.interruption(), requested
         );
     }
 
@@ -441,10 +417,6 @@ public class PortfolioReturnService {
                 );
             }
         }
-    }
-
-    public void validateOwnership(Long portfolioId, Long userId) {
-        validatePortfolioOwnership(portfolioId, userId);
     }
 
     private void validatePortfolioOwnership(

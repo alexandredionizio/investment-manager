@@ -17,6 +17,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.List;
+import com.investmanager.api.income.Income;
+import java.util.function.Function;
+import java.util.function.Predicate;
 
 /** Asset-class-aware historic prices; never interprets contractual accrual as a market quote. */
 @Service
@@ -46,7 +49,10 @@ public class HistoricalAssetQuoteService {
     public List<HistoricalQuote> quotes(Long portfolioId, Asset asset, List<Transaction> transactions,
             LocalDate from, LocalDate to, PortfolioHistoryGranularity granularity) {
         try {
-            return quotesInternal(portfolioId, asset, transactions, from, to, granularity);
+            return quotesInternal(asset, transactions, from, to, granularity,
+                    id -> contracts.find(portfolioId, id),
+                    date -> !incomes.findByPortfolioIdAndAssetIdAndBaseDateGreaterThanEqualOrderByBaseDateAscIdAsc(
+                            portfolioId, asset.getId(), date).isEmpty());
         } catch (RuntimeException failure) {
             // Operational context stays server-side. No user IDs, tokens or provider payloads.
             log.warn("historicalQuoteFailure asset={} type={} from={} to={} exception={}",
@@ -63,8 +69,25 @@ public class HistoricalAssetQuoteService {
                 .map(Asset::getTicker).toList(), from, to);
     }
 
-    private List<HistoricalQuote> quotesInternal(Long portfolioId, Asset asset, List<Transaction> transactions,
-            LocalDate from, LocalDate to, PortfolioHistoryGranularity granularity) {
+    @FunctionalInterface
+    public interface Batch {
+        List<HistoricalQuote> load(Asset asset, List<Transaction> trades, LocalDate from, LocalDate to);
+    }
+
+    public Batch batch(Long portfolioId, List<Asset> assets, List<Income> payments) {
+        var ids = assets.stream().filter(a -> a.getType() == AssetType.FIXED_INCOME || a.getType() == AssetType.TREASURE)
+                .map(Asset::getId).toList();
+        var terms = contracts.historicalTerms(portfolioId, ids);
+        var latestBase = payments.stream().filter(i -> i.getBaseDate() != null)
+                .collect(java.util.stream.Collectors.toMap(i -> i.getAsset().getId(), Income::getBaseDate,
+                        java.util.function.BinaryOperator.maxBy(LocalDate::compareTo)));
+        return (asset, trades, from, to) -> quotesInternal(asset, trades, from, to, PortfolioHistoryGranularity.DAILY,
+                terms, date -> !latestBase.getOrDefault(asset.getId(), LocalDate.MIN).isBefore(date));
+    }
+
+    private List<HistoricalQuote> quotesInternal(Asset asset, List<Transaction> transactions,
+            LocalDate from, LocalDate to, PortfolioHistoryGranularity granularity,
+            Function<Long, ValuationTerms> termsFor, Predicate<LocalDate> hasPaymentSince) {
         if (asset.getType() == AssetType.CRYPTO) {
             SupportedCryptocurrency currency = SupportedCryptocurrency.identify(asset.getTicker())
                     .orElseThrow(() -> new ValuationUnavailableException("Criptomoeda sem histórico suportado: " + asset.getTicker()));
@@ -76,9 +99,17 @@ public class HistoricalAssetQuoteService {
             // A fully sold instrument needs no market refresh after its final sale.
             // Future purchases must not extend a historical request.
             if (requiredEnd.isBefore(from)) return List.of();
-            return stocks.getHistoricalQuotes(asset.getTicker(), from, requiredEnd, granularity);
+            try {
+                return stocks.getHistoricalQuotes(asset.getTicker(), from, requiredEnd, granularity);
+            } catch (com.investmanager.api.quote.exception.QuoteNotFoundException missing) {
+                // A new holding can begin in the uncovered tail. Let the calendar locate
+                // its first required close. Provider failures are never treated as an empty series.
+                if (!transactions.isEmpty() && !transactions.getFirst().getTransactionDate().isBefore(from))
+                    return List.of();
+                throw missing;
+            }
         }
-        ValuationTerms terms = contracts.find(portfolioId, asset.getId());
+        ValuationTerms terms = termsFor.apply(asset.getId());
         if (terms == null || terms.treasury() != (asset.getType() == AssetType.TREASURE))
             throw new ValuationUnavailableException("Informe os dados contratuais do título para avaliar o histórico");
         LocalDate firstPurchase = transactions.stream().filter(t -> t.getType() == TransactionType.BUY)
@@ -103,8 +134,7 @@ public class HistoricalAssetQuoteService {
                 transactions.stream().filter(t -> t.getType() == TransactionType.BUY)
                         .anyMatch(t -> !t.getTransactionDate().equals(terms.applicationDate())))
             throw new ValuationUnavailableException("Aplicações em datas diferentes exigem contratos separados");
-        if (!incomes.findByPortfolioIdAndAssetIdAndBaseDateGreaterThanEqualOrderByBaseDateAscIdAsc(
-                portfolioId, asset.getId(), terms.applicationDate()).isEmpty())
+        if (hasPaymentSince.test(terms.applicationDate()))
             throw new ValuationUnavailableException("Pagamentos do contrato precisam ser conciliados antes da rentabilidade histórica");
         List<Transaction> buys = transactions.stream().filter(t -> t.getType() == TransactionType.BUY).toList();
         BigDecimal initialQuantity = buys.stream().map(Transaction::getQuantity).reduce(BigDecimal.ZERO, BigDecimal::add);

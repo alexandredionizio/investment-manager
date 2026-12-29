@@ -44,11 +44,9 @@ class PortfolioReturnControllerTest {
     void shouldReturnIndividualReturnWithoutAveragingClassRates() {
         var expected = new PortfolioReturnResponse(1L, LocalDate.of(2026, 10, 15),
                 LocalDate.of(2026, 11, 13), new BigDecimal("0.1047"), List.of());
-        when(portfolioReturnService.getReturnsForAsset(
-                org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(10L),
-                org.mockito.ArgumentMatchers.eq(PortfolioHistoryPeriod.ONE_MONTH),
-                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
-                org.mockito.ArgumentMatchers.any(LocalDate.class), org.mockito.ArgumentMatchers.eq(9L)))
+        var batch = mock(PortfolioReturnBreakdown.class);
+        when(portfolioReturnService.breakdown(1L, 10L, PortfolioHistoryPeriod.ONE_MONTH, 9L)).thenReturn(batch);
+        when(batch.forAsset(9L))
                 .thenReturn(expected);
         var response = controller.returnsByAsset(1L, 9L, PortfolioHistoryPeriod.ONE_MONTH, authentication);
         assertEquals(200, response.getStatusCode().value());
@@ -185,11 +183,9 @@ class PortfolioReturnControllerTest {
     @Test
     void byClassUsesExistingWeightedCalculatorAndIsolatesMissingCoverage() {
         com.investmanager.api.asset.AssetType stock = com.investmanager.api.asset.AssetType.STOCK;
-        when(portfolioReturnService.getReturnsForClass(
-                org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(10L),
-                org.mockito.ArgumentMatchers.eq(PortfolioHistoryPeriod.ONE_MONTH),
-                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
-                org.mockito.ArgumentMatchers.any(LocalDate.class), org.mockito.ArgumentMatchers.eq(stock)))
+        var batch = mock(PortfolioReturnBreakdown.class);
+        when(portfolioReturnService.breakdown(1L, 10L, PortfolioHistoryPeriod.ONE_MONTH, null)).thenReturn(batch);
+        when(batch.forClass(stock))
             .thenReturn(new PortfolioReturnResponse(1L, LocalDate.of(2026, 10, 15),
                     LocalDate.of(2026, 11, 13), new BigDecimal("0.1047"), List.of()));
         ResponseEntity<java.util.List<PortfolioReturnController.ClassReturnResponse>> result =
@@ -203,12 +199,9 @@ class PortfolioReturnControllerTest {
 
     @Test
     void allPeriodExplainsWhichHistoricalAssetIsMissingWithoutInventingReturn() {
-        when(portfolioReturnService.getReturnsForClass(
-                org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(10L),
-                org.mockito.ArgumentMatchers.eq(PortfolioHistoryPeriod.ALL),
-                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
-                org.mockito.ArgumentMatchers.any(LocalDate.class),
-                org.mockito.ArgumentMatchers.eq(com.investmanager.api.asset.AssetType.STOCK)))
+        var batch = mock(PortfolioReturnBreakdown.class);
+        when(portfolioReturnService.breakdown(1L, 10L, PortfolioHistoryPeriod.ALL, null)).thenReturn(batch);
+        when(batch.forClass(com.investmanager.api.asset.AssetType.STOCK))
                 .thenThrow(new com.investmanager.api.valuation.ValuationUnavailableException(
                         "Histórico de PETR4 anterior aos últimos três meses não disponível na fonte gratuita; não foi possível calcular o período completo"));
 
@@ -224,11 +217,9 @@ class PortfolioReturnControllerTest {
 
     @Test
     void twelveMonthsReportsHistoricalQuoteDateOnIndividualAsset() {
-        when(portfolioReturnService.getReturnsForAsset(
-                org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(10L),
-                org.mockito.ArgumentMatchers.eq(PortfolioHistoryPeriod.ONE_YEAR),
-                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
-                org.mockito.ArgumentMatchers.any(LocalDate.class), org.mockito.ArgumentMatchers.eq(9L)))
+        var batch = mock(PortfolioReturnBreakdown.class);
+        when(portfolioReturnService.breakdown(1L, 10L, PortfolioHistoryPeriod.ONE_YEAR, 9L)).thenReturn(batch);
+        when(batch.forAsset(9L))
                 .thenThrow(new HistoricalQuoteUnavailableException("BOVA11", LocalDate.of(2025, 11, 15)));
         var result = controller.returnsByAsset(1L, 9L, PortfolioHistoryPeriod.ONE_YEAR, authentication).getBody();
         assertEquals("UNAVAILABLE", result.status());
@@ -239,12 +230,9 @@ class PortfolioReturnControllerTest {
 
     @Test
     void unexpectedExceptionNeverLeaksTechnicalDetailsToClient() {
-        when(portfolioReturnService.getReturnsForClass(
-                org.mockito.ArgumentMatchers.eq(1L), org.mockito.ArgumentMatchers.eq(10L),
-                org.mockito.ArgumentMatchers.eq(PortfolioHistoryPeriod.ALL),
-                org.mockito.ArgumentMatchers.isNull(), org.mockito.ArgumentMatchers.isNull(),
-                org.mockito.ArgumentMatchers.any(LocalDate.class),
-                org.mockito.ArgumentMatchers.eq(com.investmanager.api.asset.AssetType.FII)))
+        var batch = mock(PortfolioReturnBreakdown.class);
+        when(portfolioReturnService.breakdown(1L, 10L, PortfolioHistoryPeriod.ALL, null)).thenReturn(batch);
+        when(batch.forClass(com.investmanager.api.asset.AssetType.FII))
                 .thenThrow(new IllegalStateException("secret internal connection string"));
         var result = controller.returnsByClass(1L, PortfolioHistoryPeriod.ALL, authentication).getBody().stream()
                 .filter(v -> v.assetClass() == com.investmanager.api.asset.AssetType.FII).findFirst().orElseThrow();
