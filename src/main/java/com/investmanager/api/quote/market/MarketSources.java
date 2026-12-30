@@ -1,5 +1,6 @@
 package com.investmanager.api.quote.market;
 
+import com.fasterxml.jackson.annotation.JsonProperty;
 import com.investmanager.api.asset.AssetType;
 import com.investmanager.api.shared.integration.ExternalCalls;
 import com.investmanager.api.shared.integration.IntegrationProperties;
@@ -59,7 +60,8 @@ public class MarketSources {
     private record Listing(List<Stock> stocks) {}
     private record Stock(String stock, String subType, String exchange, String currency, BigDecimal close, BigDecimal change) {}
     private record Finance(Boolean valid_key, Indicators results) {}
-    private record Indicators(Map<String, Index> stocks, Map<String, Currency> currencies) {}
+    private record Indicators(Map<String, Index> stocks, Currencies currencies) {}
+    private record Currencies(String source, @JsonProperty("USD") Currency usd, @JsonProperty("EUR") Currency eur) {}
     private record Index(BigDecimal points, BigDecimal variation) {}
     private record Currency(BigDecimal buy, BigDecimal sell, BigDecimal variation) {}
 
@@ -104,15 +106,20 @@ public class MarketSources {
         };
     }
 
+    static boolean hgWindowOpen(Instant instant) {
+        int hour = instant.atZone(B3).getHour();
+        return hour >= 10 && hour < 18;
+    }
+
     private boolean reserve() {
-        var now = clock.instant().atZone(B3);
-        if (now.getHour() < 10 || now.getHour() >= 18) return false;
+        var now = clock.instant();
+        if (!hgWindowOpen(now)) return false;
         // Before each GET, including any later retry. Failure to reserve disables that request.
         return db.update("""
                 INSERT INTO hg_daily_budget(billing_day, attempts) VALUES (?, 1)
                 ON CONFLICT (billing_day) DO UPDATE SET attempts=hg_daily_budget.attempts+1
                 WHERE hg_daily_budget.attempts < 30
-                """, now.toLocalDate()) == 1;
+                """, now.atZone(B3).toLocalDate()) == 1;
     }
 
     Page load(Feed feed) {
@@ -174,8 +181,7 @@ public class MarketSources {
                     var data = JSON.readValue(response.body(), Finance.class);
                     if (!Boolean.TRUE.equals(data.valid_key()) || data.results() == null) return stats.failure("hg_unavailable");
                     var result = data.results();
-                    stats.received = (result.stocks() == null ? 0 : result.stocks().size())
-                            + (result.currencies() == null ? 0 : result.currencies().size());
+                    stats.received = result.stocks() == null ? 0 : result.stocks().size();
                     for (var name : List.of("IBOVESPA", "IFIX")) {
                         var index = result.stocks() == null ? null : result.stocks().get(name);
                         String symbol = name.equals("IBOVESPA") ? "IBOV" : name;
@@ -183,11 +189,16 @@ public class MarketSources {
                             prices.put(symbol, new Price(symbol, null, index.points(), index.variation(),
                                     null, fetched, "HG Brasil", null));
                     }
-                    for (var symbol : List.of("EUR", "USD")) {
-                        var fx = result.currencies() == null ? null : result.currencies().get(symbol);
-                        if (fx != null && positive(fx.buy()))
+                    var currencies = result.currencies();
+                    if (currencies != null && (currencies.source() == null || "BRL".equals(currencies.source()))) {
+                        for (var symbol : List.of("EUR", "USD")) {
+                            var fx = symbol.equals("EUR") ? currencies.eur() : currencies.usd();
+                            if (fx == null) continue;
+                            stats.received++;
+                            if (!positive(fx.buy())) continue;
                             prices.put(symbol, new Price(symbol, null, fx.buy(), fx.variation(),
                                     null, fetched, "HG Brasil", positive(fx.sell()) ? fx.sell() : null));
+                        }
                     }
                 }
             }

@@ -34,6 +34,9 @@ class DashboardMarketTest {
     final CotahistArchiveService archive = mock(CotahistArchiveService.class);
     final AtomicInteger requests = new AtomicInteger();
     final AtomicInteger invalid = new AtomicInteger();
+    static final String FINANCE = "/finance?key=synthetic";
+    static final List<String> INDICATORS = List.of("IBOV","IFIX","USD","EUR");
+    volatile int financeStatus = 200;
     final Map<String,String> fixtures = new ConcurrentHashMap<>();
     final Map<String,AssetType> symbols = new HashMap<>();
     HttpServer http;
@@ -64,7 +67,7 @@ class DashboardMarketTest {
             if (body == null || exchange.getRequestHeaders().getFirst("Authorization") != null
                     || !"GET".equals(exchange.getRequestMethod())) invalid.incrementAndGet();
             byte[] bytes = (body == null ? "{}" : body).getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(200,bytes.length);
+            exchange.sendResponseHeaders(FINANCE.equals(exchange.getRequestURI().toString()) ? financeStatus : 200,bytes.length);
             exchange.getResponseBody().write(bytes);
             exchange.close();
         });
@@ -176,6 +179,102 @@ class DashboardMarketTest {
         assertThat(sources("synthetic").load(HG)).isNotNull();
         assertThat(sources("synthetic").load(HG)).isNull();
         assertThat(requests).hasValue(3);
+    }
+
+    @Test void financeSummaryAcceptsBrlMetadataAndPreservesBothSidesOfFx() {
+        fixtures.put(FINANCE, """
+                {"valid_key":true,"results":{"currencies":{"source":"BRL",
+                  "USD":{"buy":5.642,"sell":5.6486,"variation":-0.05},
+                  "EUR":{"buy":6.0462,"sell":6.0496,"variation":0.34}},
+                  "stocks":{"IBOVESPA":{"points":166987.44,"variation":0.63},
+                            "IFIX":{"points":3626.87,"variation":1.85}}}}
+                """);
+        market.close();
+        market = new DashboardMarket(new MarketSources(now,db,new IntegrationProperties(),"","",url,"synthetic"),archive,now);
+        var result = market.ticker(INDICATORS);
+        assertThat(result.onDemand()).isTrue();
+        assertThat(result.items()).extracting(i -> i.symbol()).containsExactlyElementsOf(INDICATORS);
+        assertThat(result.items()).allMatch(i -> i.source().equals("HG Brasil") && i.fetchedAt().equals(now.instant())
+                && i.quotedAt() == null && i.sessionDate() == null);
+        assertThat(result.items()).extracting(i -> i.price()).containsExactly(
+                new BigDecimal("166987.44"),new BigDecimal("3626.87"),new BigDecimal("5.642"),new BigDecimal("6.0462"));
+        assertThat(result.items()).extracting(i -> i.changePercent()).containsExactly(
+                new BigDecimal("0.63"),new BigDecimal("1.85"),new BigDecimal("-0.05"),new BigDecimal("0.34"));
+        assertThat(result.items().get(2).sell()).isEqualByComparingTo("5.6486");
+        assertThat(result.items().get(3).sell()).isEqualByComparingTo("6.0496");
+        assertThat(requests).hasValue(1);
+        assertThat(invalid).hasValue(0);
+    }
+
+    @Test void financeWindowConcurrencyAndHalfHourCache() throws Exception {
+        var clock = mock(Clock.class);
+        var opening = Instant.parse("2026-12-23T13:00:00Z");
+        when(clock.withZone(any())).thenReturn(clock);
+        when(clock.getZone()).thenReturn(now.getZone());
+        when(clock.instant()).thenReturn(opening.minusSeconds(1));
+        fixtures.computeIfPresent(FINANCE, (k,v) -> v.replace("false","true"));
+        market.close();
+        market = new DashboardMarket(new MarketSources(clock,db,new IntegrationProperties(),"","",url,"synthetic"),archive,clock);
+        assertThat(market.ticker(INDICATORS).items()).isEmpty();
+        assertThat(requests).hasValue(0);
+        when(clock.instant()).thenReturn(opening);
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var reads = java.util.stream.IntStream.range(0,8).mapToObj(i -> pool.submit(() -> market.ticker(INDICATORS))).toList();
+            for (var read : reads) assertThat(read.get().items()).hasSize(4);
+        }
+        when(clock.instant()).thenReturn(opening.plusSeconds(1799));
+        assertThat(market.ticker(INDICATORS).items()).hasSize(4).allMatch(i -> opening.equals(i.fetchedAt()));
+        assertThat(requests).hasValue(1);
+        when(clock.instant()).thenReturn(opening.plusSeconds(1800));
+        assertThat(market.ticker(INDICATORS).items()).hasSize(4).allMatch(i -> opening.plusSeconds(1800).equals(i.fetchedAt()));
+        assertThat(requests).hasValue(2);
+        when(clock.instant()).thenReturn(opening.plus(Duration.ofHours(8)));
+        assertThat(market.ticker(INDICATORS).items()).isEmpty();
+        assertThat(requests).hasValue(2);
+        assertThat(db.queryForObject("SELECT attempts FROM hg_daily_budget",Integer.class)).isEqualTo(2);
+    }
+
+    @Test void failedAttemptsPersistAndOnlyOneWorkerCanReserveTheLastSlot() throws Exception {
+        financeStatus = 503;
+        var first = sources("synthetic");
+        for (int i = 0; i < 29; i++) assertThat(first.load(HG)).isNull();
+        try (var pool = Executors.newVirtualThreadPerTaskExecutor()) {
+            var left = pool.submit(() -> sources("synthetic").load(HG));
+            var right = pool.submit(() -> sources("synthetic").load(HG));
+            assertThat(left.get()).isNull();
+            assertThat(right.get()).isNull();
+        }
+        assertThat(sources("synthetic").load(HG)).isNull();
+        assertThat(requests).hasValue(30);
+        assertThat(db.queryForObject("SELECT attempts FROM hg_daily_budget",Integer.class)).isEqualTo(30);
+        var tomorrow = Clock.offset(now, Duration.ofDays(1));
+        new MarketSources(tomorrow,db,new IntegrationProperties(),"","",url,"synthetic").load(HG);
+        assertThat(requests).hasValue(31);
+        assertThat(db.queryForObject("SELECT attempts FROM hg_daily_budget WHERE billing_day=?",
+                Integer.class,LocalDate.now(tomorrow))).isEqualTo(1);
+    }
+
+    @Test void unavailableOrDisabledHgPreservesIndependentClosing() {
+        financeStatus = 503;
+        var symbols = List.of("PETR4","IBOV","USD");
+        for (int i=0; i<2; i++)
+            assertThat(market.ticker(symbols).items()).singleElement().satisfies(item -> assertThat(item.source()).isEqualTo("Capital Agora"));
+        assertThat(requests).hasValue(4);
+        market.close();
+        market = new DashboardMarket(sources(""),archive,now);
+        assertThat(market.ticker(symbols).items()).singleElement().satisfies(item -> assertThat(item.symbol()).isEqualTo("PETR4"));
+        assertThat(requests).hasValue(7);
+        assertThat(db.queryForObject("SELECT attempts FROM hg_daily_budget",Integer.class)).isEqualTo(1);
+    }
+
+    @Test void foreignBaseIsNotReportedAsBrlAndPartialIndexSurvives() {
+        fixtures.put(FINANCE, """
+                {"valid_key":true,"results":{"currencies":{"source":"USD","EUR":{"buy":1.20}},
+                "stocks":{"IFIX":{"points":3600}}}}
+                """);
+        var result = sources("synthetic").load(HG);
+        assertThat(result.prices()).containsOnlyKeys("IFIX");
+        assertThat(result.prices().get("IFIX").change()).isNull();
     }
 
     @Test void invalidSessionAndMissingItemsDoNotPoisonOtherFeeds() {

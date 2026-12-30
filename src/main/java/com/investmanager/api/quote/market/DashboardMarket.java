@@ -69,6 +69,8 @@ public class DashboardMarket {
             MarketSources.cached(feed, cached, cached == null ? "cooldown" : "hit");
             return CompletableFuture.completedFuture(cached);
         }
+        // A visit before 10:00 must not start the 30-minute interval for HG.
+        if (feed == Feed.HG && !MarketSources.hgWindowOpen(now)) return CompletableFuture.completedFuture(null);
         var task = CompletableFuture.supplyAsync(() -> sources.load(feed), workers);
         pending.put(feed, task);
         task.whenComplete((page, error) -> {
