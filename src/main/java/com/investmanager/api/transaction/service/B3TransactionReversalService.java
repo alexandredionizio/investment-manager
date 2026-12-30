@@ -1,5 +1,6 @@
 package com.investmanager.api.transaction.service;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.income.Income;
 import com.investmanager.api.income.repository.IncomeRepository;
 import com.investmanager.api.portfolio.repository.PortfolioRepository;
@@ -92,7 +93,7 @@ public class B3TransactionReversalService {
         if (rows.size() != 1)
             throw error(HttpStatus.CONFLICT, "Somente transacoes vinculadas a um lote B3 podem ser estornadas.");
 
-        List<Transaction> history = transactions.findByPortfolioIdAndAssetIdOrderByTransactionDateAscIdAsc(portfolioId, assetId);
+        List<Transaction> history = CorporateLedger.asset(transactions, portfolioId, assetId);
         List<Income> incomeHistory = incomes.findByPortfolioIdAndAssetIdOrderByBaseDateAscIdAsc(portfolioId, assetId);
         TransactionDeletionService.validateRemainingHistory(history, incomeHistory, target.getId());
 

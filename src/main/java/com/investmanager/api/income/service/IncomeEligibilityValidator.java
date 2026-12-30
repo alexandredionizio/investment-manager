@@ -1,5 +1,6 @@
 package com.investmanager.api.income.service;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.income.Income;
 import com.investmanager.api.income.exception.IncomeEligibilityConflictException;
 import com.investmanager.api.income.repository.IncomeRepository;
@@ -27,14 +28,13 @@ public class IncomeEligibilityValidator {
                         portfolioId, assetId, candidate.getTransactionDate());
         if (affected.isEmpty()) return;
 
-        List<Transaction> history = transactions.findByPortfolioIdAndAssetIdOrderByTransactionDateAscIdAsc(
-                portfolioId, assetId);
+        List<Transaction> history = CorporateLedger.asset(transactions, portfolioId, assetId);
         BigDecimal quantity = BigDecimal.ZERO;
-        BigDecimal delta = signedQuantity(candidate);
+        BigDecimal delta = Transaction.signedQuantity(candidate);
         int index = 0;
         for (Income income : affected) {
             while (index < history.size() && !history.get(index).getTransactionDate().isAfter(income.getBaseDate())) {
-                quantity = quantity.add(signedQuantity(history.get(index++)));
+                quantity = quantity.add(Transaction.signedQuantity(history.get(index++)));
             }
             // Eligibility includes every operation on baseDate; scale differences are not conflicts.
             if (quantity.add(delta).compareTo(income.getQuantity()) != 0) {
@@ -43,8 +43,4 @@ public class IncomeEligibilityValidator {
         }
     }
 
-    private BigDecimal signedQuantity(Transaction transaction) {
-        return transaction.getType() == TransactionType.BUY
-                ? transaction.getQuantity() : transaction.getQuantity().negate();
-    }
 }

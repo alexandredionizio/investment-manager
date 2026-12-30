@@ -1,5 +1,6 @@
 package com.investmanager.api.realizedresult.service;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.asset.Asset;
 import com.investmanager.api.portfolio.exception.PortfolioNotFoundException;
 import com.investmanager.api.portfolio.repository.PortfolioRepository;
@@ -43,11 +44,7 @@ public class RealizedResultService {
         );
 
         List<Transaction> transactions =
-                transactionRepository
-                        .findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(
-                                portfolioId,
-                                userId
-                        );
+                CorporateLedger.owned(transactionRepository, portfolioId, userId);
 
         Map<Asset, List<Transaction>> transactionsByAsset =
                 transactions.stream()
@@ -87,6 +84,11 @@ public class RealizedResultService {
 
         for (Transaction transaction : transactions) {
 
+            if (transaction.getType() == TransactionType.CORPORATE) {
+                quantity = quantity.add(transaction.getQuantity());
+                totalCost = totalCost.add(transaction.getCostChange());
+                continue;
+            }
             if (transaction.getType() == TransactionType.BUY) {
 
                 BigDecimal purchaseCost =

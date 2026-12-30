@@ -28,21 +28,7 @@ public class B3IncomePreviewService {
     private static final long MAX_BYTES = 10L * 1024 * 1024;
 
     public B3IncomePreviewResponse preview(MultipartFile file) {
-        if (file == null || file.isEmpty()) throw new IllegalArgumentException("Envie um arquivo Excel da aba Movimentação.");
-        if (file.getOriginalFilename() == null || !file.getOriginalFilename().toLowerCase(Locale.ROOT).endsWith(".xlsx"))
-            throw new IllegalArgumentException("Somente arquivos .xlsx são aceitos.");
-        if (file.getSize() > MAX_BYTES) throw new IllegalArgumentException("O arquivo excede 10 MB.");
-        try (var in = file.getInputStream(); var book = WorkbookFactory.create(in)) {
-            if (book.getNumberOfSheets() == 0) throw new IllegalArgumentException("Planilha sem abas.");
-            var sheet = book.getSheetAt(0);
-            var header = sheet.getRow(0);
-            if (header == null) throw new IllegalArgumentException("Cabeçalho da aba Movimentação ausente.");
-            for (int col = 0; col < HEADERS.length; col++) {
-                if (!normalize(value(header.getCell(col))).equals(normalize(HEADERS[col])))
-                    throw new IllegalArgumentException("Cabeçalho B3 inválido na coluna " + (col + 1) + ": esperado '" + HEADERS[col] + "'.");
-            }
-            if (sheet.getLastRowNum() > MAX_ROWS)
-                throw new IllegalArgumentException("Máximo permitido: " + MAX_ROWS + " linhas.");
+        return readMovements(file, sheet -> {
             var incomes = new ArrayList<B3IncomePreviewRow>();
             var skippedDetails = new ArrayList<B3IncomePreviewResponse.SkippedMovement>();
             for (int index = 1; index <= sheet.getLastRowNum(); index++) {
@@ -79,6 +65,26 @@ public class B3IncomePreviewService {
             }
             return new B3IncomePreviewResponse(file.getOriginalFilename(), incomes.size() + skippedDetails.size(),
                     incomes.size(), skippedDetails.size(), List.copyOf(incomes), List.copyOf(skippedDetails));
+        });
+    }
+
+    static <T> T readMovements(MultipartFile file, java.util.function.Function<Sheet,T> reader) {
+        if (file == null || file.isEmpty()) throw new IllegalArgumentException("Envie um arquivo Excel da aba Movimentação.");
+        if (file.getOriginalFilename() == null || !file.getOriginalFilename().toLowerCase(Locale.ROOT).endsWith(".xlsx"))
+            throw new IllegalArgumentException("Somente arquivos .xlsx são aceitos.");
+        if (file.getSize() > MAX_BYTES) throw new IllegalArgumentException("O arquivo excede 10 MB.");
+        try (var in = file.getInputStream(); var book = WorkbookFactory.create(in)) {
+            if (book.getNumberOfSheets() == 0) throw new IllegalArgumentException("Planilha sem abas.");
+            var sheet = book.getSheetAt(0);
+            var header = sheet.getRow(0);
+            if (header == null) throw new IllegalArgumentException("Cabeçalho da aba Movimentação ausente.");
+            for (int col = 0; col < HEADERS.length; col++) {
+                if (!normalize(value(header.getCell(col))).equals(normalize(HEADERS[col])))
+                    throw new IllegalArgumentException("Cabeçalho B3 inválido na coluna " + (col + 1) + ": esperado '" + HEADERS[col] + "'.");
+            }
+            if (sheet.getLastRowNum() > MAX_ROWS)
+                throw new IllegalArgumentException("Máximo permitido: " + MAX_ROWS + " linhas.");
+            return reader.apply(sheet);
         } catch (IllegalArgumentException exception) {
             throw exception;
         } catch (IOException | RuntimeException exception) {
@@ -86,23 +92,23 @@ public class B3IncomePreviewService {
         }
     }
 
-    private static String normalize(String value) {
+    static String normalize(String value) {
         return Normalizer.normalize(value == null ? "" : value, Normalizer.Form.NFD)
                 .replaceAll("\\p{M}", "").trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
     }
 
-    private static boolean empty(Row row) {
+    static boolean empty(Row row) {
         for (int i = 0; i < HEADERS.length; i++) if (!value(row.getCell(i)).isBlank()) return false;
         return true;
     }
 
-    private static String value(Cell cell) {
+    static String value(Cell cell) {
         if (cell == null || cell.getCellType() == CellType.BLANK) return "";
         if (cell.getCellType() == CellType.FORMULA) return ""; // Nunca executa fórmulas externas.
         return DISPLAY.formatCellValue(cell);
     }
 
-    private static LocalDate date(Cell cell, List<String> errors) {
+    static LocalDate date(Cell cell, List<String> errors) {
         if (cell != null && cell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
             try { return cell.getLocalDateTimeCellValue().toLocalDate(); }
             catch (RuntimeException ignored) { /* report below */ }
@@ -116,11 +122,11 @@ public class B3IncomePreviewService {
         }
     }
 
-    private static BigDecimal amount(Cell cell, String field, List<String> errors) {
+    static BigDecimal amount(Cell cell, String field, List<String> errors) {
         return amount(cell, field, errors, false);
     }
 
-    private static BigDecimal amount(Cell cell, String field, List<String> errors, boolean allowZero) {
+    static BigDecimal amount(Cell cell, String field, List<String> errors, boolean allowZero) {
         if (cell == null || cell.getCellType() == CellType.BLANK || cell.getCellType() == CellType.FORMULA) {
             errors.add(field + " ausente ou contém fórmula."); return null;
         }

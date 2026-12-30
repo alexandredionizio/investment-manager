@@ -49,7 +49,7 @@ public class HistoricalPositionCalculator {
                 break;
             }
 
-            if (transaction.getType() == TransactionType.BUY) {
+            if (transaction.getType() == TransactionType.BUY || transaction.getType() == TransactionType.CORPORATE) {
                 quantity =
                         quantity.add(
                                 transaction.getQuantity()

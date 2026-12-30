@@ -100,6 +100,23 @@ class PositionValuationServiceTest {
         verify(stocks, never()).valuation(anyString());
     }
 
+    @Test void preSplitOrUndatedPriceCannotBeMultipliedByNewQuantity() {
+        asset(AssetType.FII,"ALZR11",1);
+        when(positions.calculatePositions(1L,7L)).thenReturn(List.of(
+                new PositionResponse(1L,"ALZR11",new BigDecimal("200"),BigDecimal.ONE,new BigDecimal("200"),today)));
+        when(stocks.valuation("ALZR11")).thenReturn(
+                new QuoteService.Snapshot(BigDecimal.TEN,clock.instant().minusSeconds(86400),clock.instant(),false),
+                new QuoteService.Snapshot(BigDecimal.TEN,null,clock.instant(),false),
+                new QuoteService.Snapshot(BigDecimal.ONE,clock.instant(),clock.instant(),false));
+        for (int i=0; i<2; i++) {
+            var result = service.evaluate(1L,7L).getFirst();
+            assertThat(result.currentValue()).isNull();
+            assertThat(result.indicative()).isNull();
+            assertThat(result.totalCost()).isEqualByComparingTo("200");
+        }
+        assertThat(service.evaluate(1L,7L).getFirst().currentValue()).isEqualByComparingTo("200");
+    }
+
     @Test void noOpenPositionNeedsNoQuotes() {
         when(positions.calculatePositions(1L,7L)).thenReturn(List.of(position(1,"BTC","0","0")));
         assertThat(service.evaluate(1L,7L)).isEmpty();verifyNoInteractions(assets,crypto,treasury,stocks);

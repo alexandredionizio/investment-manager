@@ -1,5 +1,6 @@
 package com.investmanager.api.transaction.service;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.asset.Asset;
 import com.investmanager.api.income.service.IncomeEligibilityValidator;
 import com.investmanager.api.asset.exception.AssetNotFoundException;
@@ -101,7 +102,14 @@ public class TransactionService {
                                 request.brokerId()
                         ));
 
+        if (request.type() == TransactionType.CORPORATE)
+            throw new IllegalArgumentException("Utilize a conferência de eventos corporativos.");
         lockManager.acquire(request.portfolioId(), request.assetId());
+        var adjustments = transactionRepository.adjustments(request.portfolioId());
+        if (adjustments.stream().anyMatch(a -> request.assetId().equals(a.getAssetId())
+                && !a.getDay().isBefore(request.transactionDate())))
+            throw new org.springframework.web.server.ResponseStatusException(org.springframework.http.HttpStatus.CONFLICT,
+                    "A operação alteraria a base de um evento corporativo. Revise o evento primeiro.");
 
         Transaction transaction = new Transaction(
                 portfolio,
@@ -121,7 +129,7 @@ public class TransactionService {
                             request.portfolioId(),
                             request.assetId()
                     );
-            transactionHistoryValidator.validateSale(history, transaction);
+            transactionHistoryValidator.validateSale(CorporateLedger.merge(history, adjustments, null), transaction);
         }
 
         incomeEligibilityValidator.validate(request.portfolioId(), request.assetId(), transaction);

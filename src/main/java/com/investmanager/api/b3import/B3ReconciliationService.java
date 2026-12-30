@@ -1,5 +1,6 @@
 package com.investmanager.api.b3import;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.portfolio.repository.PortfolioRepository;
 import com.investmanager.api.transaction.Transaction;
 import com.investmanager.api.transaction.TransactionType;
@@ -69,7 +70,7 @@ public class B3ReconciliationService {
                       AND t.reversed_at IS NOT NULL
                     """, Integer.class, portfolioId, userId, fingerprint));
         }
-        List<Transaction> history = transactions.findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(portfolioId, userId);
+        List<Transaction> history = CorporateLedger.owned(transactions, portfolioId, userId);
         List<Event> events = new ArrayList<>();
         Set<Key> existingKeys = new HashSet<>();
         Map<AssetDay, Set<TransactionType>> sameDayTypes = new HashMap<>();
@@ -79,6 +80,10 @@ public class B3ReconciliationService {
                 throw new IllegalStateException("Histórico contém uma transação incompleta; conciliação indisponível.");
             }
             Long id = tx.getAsset().getId();
+            if (tx.getType() == TransactionType.CORPORATE) {
+                events.add(new Event(tx.getTransactionDate(), -1, 0, id, null, tx.getType(), tx.getQuantity(), null));
+                continue;
+            }
             events.add(new Event(tx.getTransactionDate(), -1, tx.getId() == null ? 0 : tx.getId().intValue(),
                     id, tx.getBroker() == null ? null : tx.getBroker().getId(), tx.getType(), tx.getQuantity(), null));
             sameDayTypes.computeIfAbsent(new AssetDay(id, tx.getTransactionDate()), k -> new HashSet<>()).add(tx.getType());
@@ -149,7 +154,7 @@ public class B3ReconciliationService {
         Set<Long> historicallyInvalid = new HashSet<>();
         for (Event event : events) {
             BigDecimal before = balances.getOrDefault(event.assetId(), BigDecimal.ZERO);
-            BigDecimal after = event.type() == TransactionType.BUY
+            BigDecimal after = event.type() != TransactionType.SELL
                     ? before.add(event.quantity()) : before.subtract(event.quantity());
             if (event.row() == null) {
                 if (after.signum() < 0) historicallyInvalid.add(event.assetId());

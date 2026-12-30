@@ -1,5 +1,6 @@
 package com.investmanager.api.portfoliohistory.service;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.asset.Asset;
 import com.investmanager.api.income.Income;
 import com.investmanager.api.income.repository.IncomeRepository;
@@ -106,10 +107,7 @@ public class PortfolioHistoryService {
         );
 
         List<Transaction> transactions =
-                transactionRepository
-                        .findByPortfolioIdOrderByTransactionDateAscIdAsc(
-                                portfolioId
-                        );
+                CorporateLedger.all(transactionRepository, portfolioId);
 
         LocalDate firstTransactionDate =
                 transactions.isEmpty()

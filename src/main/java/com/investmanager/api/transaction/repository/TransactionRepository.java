@@ -11,6 +11,23 @@ import java.util.Optional;
 public interface TransactionRepository
         extends JpaRepository<Transaction, Long> {
 
+    interface Adjustment {
+        Long getId();
+        Long getAssetId();
+        LocalDate getDay();
+        java.math.BigDecimal getUnits();
+        java.math.BigDecimal getCost();
+        java.math.BigDecimal getFlow();
+    }
+
+    @org.springframework.data.jpa.repository.Query(value = """
+            SELECT id, asset_id AS "assetId", effective_date AS day, units, cost, flow
+            FROM corporate_events WHERE portfolio_id=:portfolio AND reversed_at IS NULL
+            ORDER BY effective_date, id
+            """, nativeQuery = true)
+    List<Adjustment> adjustments(@org.springframework.data.repository.query.Param("portfolio") Long portfolio);
+
+
     @EntityGraph(attributePaths = {
             "portfolio",
             "asset",

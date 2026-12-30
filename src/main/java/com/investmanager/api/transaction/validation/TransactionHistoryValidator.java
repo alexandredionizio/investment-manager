@@ -35,9 +35,7 @@ public class TransactionHistoryValidator {
     }
 
     private BigDecimal apply(BigDecimal quantity, Transaction transaction) {
-        BigDecimal updatedQuantity = transaction.getType() == TransactionType.BUY
-                ? quantity.add(transaction.getQuantity())
-                : quantity.subtract(transaction.getQuantity());
+        BigDecimal updatedQuantity = quantity.add(Transaction.signedQuantity(transaction));
 
         if (updatedQuantity.compareTo(BigDecimal.ZERO) < 0) {
             throw new InsufficientPositionException(transaction.getAsset().getTicker());

@@ -96,6 +96,7 @@ public class PositionValuationService {
                                     new DashboardMarket.Alternative(quote.price(), "Brapi", quote.fetchedAt()));
                         yield reference(p,asset.getType(),ref);
                     }
+                    if (p.needsNewPrice(date)) yield postEventPriceMissing(p,asset.getType());
                     if (date == null) yield reference(p, asset.getType(),
                             new Reference(quote.price(), "Brapi", null, quote.fetchedAt()));
                     var status = date.isBefore(lastDue()) ? QuoteStatus.STALE : QuoteStatus.CURRENT;
@@ -122,7 +123,12 @@ public class PositionValuationService {
                 source, null, fetched);
     }
 
+    private PositionValuationResponse postEventPriceMissing(PositionResponse p, AssetType type) {
+        return PositionValuationResponse.unavailable(p,type,"Sem cotação datada a partir do evento de " + p.lastAdjustment() + ".");
+    }
+
     private PositionValuationResponse reference(PositionResponse p, AssetType type, Reference ref) {
+        if (p.needsNewPrice(ref.session())) return postEventPriceMissing(p,type);
         if (ref.session() == null) {
             return PositionValuationResponse.unavailable(p, type, "Sem preço datado. Referência apenas indicativa.")
                     .classified(QuoteStatus.INDICATIVE, indicative(p, ref.price(), ref.source(), ref.fetched()));

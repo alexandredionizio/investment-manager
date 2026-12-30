@@ -1,5 +1,6 @@
 package com.investmanager.api.portfoliohistory.cash;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.portfolio.exception.PortfolioNotFoundException;
 import com.investmanager.api.portfolio.repository.PortfolioRepository;
 import com.investmanager.api.portfoliohistory.capital.CapitalMovement;
@@ -57,7 +58,7 @@ public class CashReconciliationService {
         // Reject before persistence instead of creating an unusable opening.
         boolean preexisting = capital.findByPortfolio_IdOrderByMovementDateAscIdAsc(portfolioId).stream()
                 .anyMatch(m -> !m.getMovementDate().isAfter(request.date()))
-                || transactions.findByPortfolioIdOrderByTransactionDateAscIdAsc(portfolioId).stream()
+                || CorporateLedger.all(transactions, portfolioId).stream()
                 .anyMatch(t -> !t.getTransactionDate().isAfter(request.date()))
                 || incomes.findByPortfolioIdOrderByPaymentDateAscIdAsc(portfolioId).stream()
                 .anyMatch(i -> !i.getPaymentDate().isAfter(request.date()));
@@ -95,8 +96,14 @@ public class CashReconciliationService {
                         m.getKind() == CapitalMovement.Kind.CONTRIBUTION ? CashLedgerCalculator.Kind.CONTRIBUTION
                                 : CashLedgerCalculator.Kind.WITHDRAWAL, m.getAmount()));
         }
-        for (Transaction t : transactions.findByPortfolioIdOrderByTransactionDateAscIdAsc(portfolioId)) {
+        for (Transaction t : CorporateLedger.all(transactions, portfolioId)) {
             if (included(t.getTransactionDate(), openingDate, asOf)) {
+                if (t.getType() == TransactionType.CORPORATE) {
+                    var flow = t.getPurchaseFlow();
+                    if (flow.signum() != 0) entries.add(new CashLedgerCalculator.Entry(t.getTransactionDate(),
+                            flow.signum() > 0 ? CashLedgerCalculator.Kind.BUY : CashLedgerCalculator.Kind.RECEIVED_INCOME, flow.abs()));
+                    continue;
+                }
                 BigDecimal gross = t.getQuantity().multiply(t.getUnitPrice());
                 if (gross.signum() > 0)
                     entries.add(new CashLedgerCalculator.Entry(t.getTransactionDate(),

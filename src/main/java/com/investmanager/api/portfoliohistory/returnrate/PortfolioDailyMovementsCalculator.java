@@ -25,6 +25,12 @@ public class PortfolioDailyMovementsCalculator {
                     date -> new DailyTotals()
             );
 
+            if (transaction.getType() == TransactionType.CORPORATE) {
+                var flow = transaction.getPurchaseFlow();
+                if (flow.signum() > 0) totals.purchases = totals.purchases.add(flow);
+                if (flow.signum() < 0) totals.incomes = totals.incomes.subtract(flow);
+                continue;
+            }
             BigDecimal transactionValue = transaction.getQuantity()
                     .multiply(transaction.getUnitPrice());
 

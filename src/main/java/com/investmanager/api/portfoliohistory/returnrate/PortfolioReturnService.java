@@ -1,5 +1,6 @@
 package com.investmanager.api.portfoliohistory.returnrate;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.asset.Asset;
 import com.investmanager.api.income.Income;
 import com.investmanager.api.income.service.IncomePaymentPolicy;
@@ -127,8 +128,7 @@ public class PortfolioReturnService {
     PortfolioReturnBreakdown breakdown(Long portfolioId, Long userId, PortfolioHistoryPeriod period, Long assetId) {
         validatePortfolioOwnership(portfolioId, userId);
         var end = incomePaymentPolicy.today();
-        var transactions = transactionRepository.findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(
-                portfolioId, userId).stream()
+        var transactions = CorporateLedger.owned(transactionRepository, portfolioId, userId).stream()
                 .filter(t -> !t.getTransactionDate().isAfter(end) && (assetId == null || assetId.equals(t.getAsset().getId())))
                 .toList();
         var payments = incomeRepository.findByPortfolioIdAndPortfolioUserIdOrderByPaymentDateAscIdAsc(portfolioId, userId);
@@ -141,8 +141,7 @@ public class PortfolioReturnService {
     private PortfolioReturnResponse calculateReturns(Long portfolioId, Long userId, PortfolioHistoryPeriod period,
             LocalDate customStartDate, LocalDate customEndDate, LocalDate endDate) {
         long requestStarted = System.nanoTime();
-        var transactions = transactionRepository.findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(
-                portfolioId, userId);
+        var transactions = CorporateLedger.owned(transactionRepository, portfolioId, userId);
         var paymentCutoff = incomePaymentPolicy.today();
         var incomes = incomeRepository.findByPortfolioIdAndPortfolioUserIdOrderByPaymentDateAscIdAsc(portfolioId, userId)
                 .stream().filter(i -> !i.getPaymentDate().isAfter(paymentCutoff)).toList();

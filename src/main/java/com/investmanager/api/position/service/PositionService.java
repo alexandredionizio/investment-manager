@@ -1,5 +1,6 @@
 package com.investmanager.api.position.service;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.asset.Asset;
 import com.investmanager.api.portfolio.exception.PortfolioNotFoundException;
 import com.investmanager.api.portfolio.repository.PortfolioRepository;
@@ -52,10 +53,7 @@ public class PositionService {
             Long portfolioId) {
 
         List<Transaction> transactions =
-                transactionRepository
-                        .findByPortfolioIdOrderByTransactionDateAscIdAsc(
-                                portfolioId
-                        );
+                CorporateLedger.all(transactionRepository, portfolioId);
 
         Map<Asset, List<Transaction>> transactionsByAsset =
                 transactions.stream()
@@ -78,11 +76,51 @@ public class PositionService {
             Asset asset,
             List<Transaction> transactions) {
 
+        var balance = balance(asset, transactions);
+        var quantity = balance.quantity();
+        var totalCost = balance.cost();
+        BigDecimal averagePrice = BigDecimal.ZERO;
+
+        if (quantity.compareTo(BigDecimal.ZERO) > 0) {
+
+            averagePrice =
+                    totalCost.divide(
+                            quantity,
+                            DISPLAY_SCALE,
+                            RoundingMode.HALF_UP
+                    );
+        }
+
+        BigDecimal displayedTotalCost =
+                totalCost.setScale(
+                        DISPLAY_SCALE,
+                        RoundingMode.HALF_UP
+                );
+
+        return new PositionResponse(
+                asset.getId(),
+                asset.getTicker(),
+                quantity,
+                averagePrice,
+                displayedTotalCost,
+                transactions.stream().filter(t -> t.getType() == TransactionType.CORPORATE)
+                        .map(Transaction::getTransactionDate).max(LocalDate::compareTo).orElse(null)
+        );
+    }
+
+    public record Balance(BigDecimal quantity, BigDecimal cost) {}
+
+    public static Balance balance(Asset asset, List<Transaction> transactions) {
         BigDecimal quantity = BigDecimal.ZERO;
         BigDecimal totalCost = BigDecimal.ZERO;
 
         for (Transaction transaction : transactions) {
 
+            if (transaction.getType() == TransactionType.CORPORATE) {
+                quantity = quantity.add(transaction.getQuantity());
+                totalCost = totalCost.add(transaction.getCostChange());
+                continue;
+            }
             if (transaction.getType() == TransactionType.BUY) {
 
                 BigDecimal purchaseCost =
@@ -135,31 +173,7 @@ public class PositionService {
             }
         }
 
-        BigDecimal averagePrice = BigDecimal.ZERO;
-
-        if (quantity.compareTo(BigDecimal.ZERO) > 0) {
-
-            averagePrice =
-                    totalCost.divide(
-                            quantity,
-                            DISPLAY_SCALE,
-                            RoundingMode.HALF_UP
-                    );
-        }
-
-        BigDecimal displayedTotalCost =
-                totalCost.setScale(
-                        DISPLAY_SCALE,
-                        RoundingMode.HALF_UP
-                );
-
-        return new PositionResponse(
-                asset.getId(),
-                asset.getTicker(),
-                quantity,
-                averagePrice,
-                displayedTotalCost
-        );
+        return new Balance(quantity, totalCost);
     }
 
     public PositionResponse calculatePositionByAsset(
@@ -181,12 +195,7 @@ public class PositionService {
             LocalDate baseDate) {
 
         List<Transaction> transactions =
-                transactionRepository
-                        .findByPortfolioIdAndAssetIdAndTransactionDateLessThanEqualOrderByTransactionDateAscIdAsc(
-                                portfolioId,
-                                assetId,
-                                baseDate
-                        );
+                CorporateLedger.until(transactionRepository, portfolioId, assetId, baseDate);
 
         if (transactions.isEmpty()) {
             return null;
@@ -216,10 +225,18 @@ public class PositionService {
                 )
                 .map(position -> {
 
-                    BigDecimal currentPrice =
-                            quoteService.getCurrentPrice(
-                                    position.assetTicker()
-                            );
+                    BigDecimal currentPrice;
+                    if (position.lastAdjustment() == null) {
+                        currentPrice = quoteService.getCurrentPrice(position.assetTicker());
+                    } else {
+                        var quote = quoteService.valuation(position.assetTicker());
+                        var date = quote.referenceTime() == null ? null : quote.referenceTime()
+                                .atZone(com.investmanager.api.quote.service.B3TradingCalendar.ZONE).toLocalDate();
+                        if (position.needsNewPrice(date))
+                            return new PositionMarketResponse(position.assetId(),position.assetTicker(),position.quantity(),
+                                    position.averagePrice(),position.totalCost(),null,null,null,null);
+                        currentPrice = quote.price();
+                    }
 
                     BigDecimal currentValue =
                             position.quantity()

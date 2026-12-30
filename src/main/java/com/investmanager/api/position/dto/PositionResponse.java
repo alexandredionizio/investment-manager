@@ -7,6 +7,14 @@ public record PositionResponse(
         String assetTicker,
         BigDecimal quantity,
         BigDecimal averagePrice,
-        BigDecimal totalCost
+        BigDecimal totalCost,
+        @com.fasterxml.jackson.annotation.JsonIgnore java.time.LocalDate lastAdjustment
 ) {
+    public PositionResponse(Long assetId, String assetTicker, BigDecimal quantity, BigDecimal averagePrice, BigDecimal totalCost) {
+        this(assetId, assetTicker, quantity, averagePrice, totalCost, null);
+    }
+
+    public boolean needsNewPrice(java.time.LocalDate session) {
+        return lastAdjustment != null && (session == null || session.isBefore(lastAdjustment));
+    }
 }

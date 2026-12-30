@@ -47,6 +47,26 @@ public class Transaction {
     @Column(name = "transaction_date", nullable = false)
     private LocalDate transactionDate;
 
+    // Only used in the chronological read model. Events are never saved as trades.
+    @Transient private BigDecimal costChange;
+    @Transient private BigDecimal purchaseFlow;
+
+    public static Transaction adjustment(Long eventId, Transaction holding, LocalDate date,
+                                         BigDecimal units, BigDecimal cost, BigDecimal flow) {
+        var entry = new Transaction(holding.getPortfolio(), holding.getAsset(), TransactionType.CORPORATE,
+                units, BigDecimal.ZERO, date);
+        entry.id = -eventId;
+        entry.costChange = cost;
+        entry.purchaseFlow = flow;
+        return entry;
+    }
+
+    public BigDecimal getCostChange() { return costChange; }
+    public BigDecimal getPurchaseFlow() { return purchaseFlow; }
+    public static BigDecimal signedQuantity(Transaction entry) {
+        return entry.getType() == TransactionType.SELL ? entry.getQuantity().negate() : entry.getQuantity();
+    }
+
     public Transaction() {
     }
 

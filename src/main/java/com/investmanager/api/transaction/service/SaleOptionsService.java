@@ -1,4 +1,5 @@
 package com.investmanager.api.transaction.service;
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.asset.AssetType;
 import com.investmanager.api.portfolio.exception.PortfolioNotFoundException;
 import com.investmanager.api.portfolio.repository.PortfolioRepository;
@@ -19,13 +20,14 @@ public class SaleOptionsService {
     public List<Option> find(Long portfolioId, Long userId, LocalDate date) {
         portfolios.findByIdAndUserId(portfolioId, userId).orElseThrow(() -> new PortfolioNotFoundException(portfolioId));
         Map<Long, List<Transaction>> histories = new LinkedHashMap<>();
-        for (Transaction transaction : transactions.findByPortfolioIdAndPortfolioUserIdOrderByTransactionDateAscIdAsc(portfolioId, userId))
+        for (Transaction transaction : CorporateLedger.owned(transactions, portfolioId, userId))
             histories.computeIfAbsent(transaction.getAsset().getId(), key -> new ArrayList<>()).add(transaction);
         List<Option> result = new ArrayList<>();
         for (List<Transaction> history : histories.values()) {
             BigDecimal balance = BigDecimal.ZERO;
             for (Transaction transaction : history) if (!transaction.getTransactionDate().isAfter(date)) balance = apply(balance, transaction);
-            if (balance.signum() <= 0) continue;
+            if (balance.signum() <= 0 || history.stream().anyMatch(t ->
+                    t.getType() == TransactionType.CORPORATE && !t.getTransactionDate().isBefore(date))) continue;
             BigDecimal atDate = balance, limit = balance;
             for (Transaction transaction : history) if (transaction.getTransactionDate().isAfter(date)) {
                 balance = apply(balance, transaction); limit = limit.min(balance);
@@ -38,6 +40,6 @@ public class SaleOptionsService {
                 .sorted(Comparator.comparing(Option::ticker).thenComparing(Option::assetId)).toList();
     }
     private BigDecimal apply(BigDecimal balance, Transaction transaction) {
-        return transaction.getType() == TransactionType.BUY ? balance.add(transaction.getQuantity()) : balance.subtract(transaction.getQuantity());
+        return balance.add(Transaction.signedQuantity(transaction));
     }
 }

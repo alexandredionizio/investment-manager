@@ -1,5 +1,6 @@
 package com.investmanager.api.transaction.service;
 
+import com.investmanager.api.transaction.CorporateLedger;
 import com.investmanager.api.income.Income;
 import com.investmanager.api.income.repository.IncomeRepository;
 import com.investmanager.api.transaction.Transaction;
@@ -55,8 +56,7 @@ public class TransactionDeletionService {
                         "Operacao importada da B3 nao pode ser excluida. E necessario um fluxo de correcao auditavel.");
             }
 
-            List<Transaction> history = transactions.findByPortfolioIdAndAssetIdOrderByTransactionDateAscIdAsc(
-                    portfolioId, assetId);
+            List<Transaction> history = CorporateLedger.asset(transactions, portfolioId, assetId);
             List<Income> assetIncomes = incomes.findByPortfolioIdAndAssetIdOrderByBaseDateAscIdAsc(
                     portfolioId, assetId);
 
@@ -69,6 +69,10 @@ public class TransactionDeletionService {
 
     /** Replays quantities chronologically, checking every intermediate sale and proventos' base dates. */
     static void validateRemainingHistory(List<Transaction> orderedHistory, List<Income> orderedIncomes, Long deletedId) {
+        var date = orderedHistory.stream().filter(t -> deletedId.equals(t.getId())).map(Transaction::getTransactionDate).findFirst();
+        if (date.isPresent() && orderedHistory.stream().anyMatch(t -> t.getType() == TransactionType.CORPORATE
+                && !t.getTransactionDate().isBefore(date.get())))
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Operação usada na base de um evento corporativo.");
         List<Transaction> remaining = orderedHistory.stream().filter(t -> !t.getId().equals(deletedId)).toList();
         BigDecimal quantity = BigDecimal.ZERO;
         int operation = 0;
@@ -89,8 +93,7 @@ public class TransactionDeletionService {
     }
 
     private static BigDecimal apply(BigDecimal balance, Transaction transaction) {
-        BigDecimal result = transaction.getType() == TransactionType.BUY
-                ? balance.add(transaction.getQuantity()) : balance.subtract(transaction.getQuantity());
+        BigDecimal result = balance.add(Transaction.signedQuantity(transaction));
         if (result.signum() < 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Exclusao bloqueada: deixaria uma venda posterior sem saldo suficiente.");
