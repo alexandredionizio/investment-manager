@@ -40,9 +40,14 @@ public class B3MatchingService {
 
     @Transactional(readOnly = true)
     public B3MatchResponse match(MultipartFile file) {
-        B3PreviewResponse preview = previewService.preview(file);
+        return matchRows(previewService.preview(file));
+    }
+
+    B3MatchResponse matchRows(B3PreviewResponse preview) {
         List<Broker> brokers = brokerRepository.findAll();
         List<B3MatchResponse.Row> results = new ArrayList<>();
+        Map<String, Map<Long, Asset>> catalog = new LinkedHashMap<>();
+        Map<String, java.util.Optional<Long>> confirmedAliases = new LinkedHashMap<>();
         int matched = 0;
         int review = 0;
         int invalid = 0;
@@ -58,15 +63,14 @@ public class B3MatchingService {
             String ticker = B3TradingTicker.catalogTicker(normalize(row.ticker()));
             // A planilha de negociações não contém ISIN nem classe. Cruzamos somente
             // tickers e aliases B3 previamente confirmados; qualquer colisão exige revisão.
-            Map<Long, Asset> candidates = new LinkedHashMap<>();
-            if (!ticker.isEmpty()) {
-                for (Asset asset : assetRepository.findByNormalizedTicker(ticker)) {
-                    candidates.put(asset.getId(), asset);
+            Map<Long, Asset> candidates = catalog.computeIfAbsent(ticker, symbol -> {
+                Map<Long, Asset> found = new LinkedHashMap<>();
+                if (!symbol.isEmpty()) {
+                    assetRepository.findByNormalizedTicker(symbol).forEach(a -> found.put(a.getId(), a));
+                    assetRepository.findByConfirmedB3Ticker(symbol).forEach(a -> found.put(a.getId(), a));
                 }
-                for (Asset asset : assetRepository.findByConfirmedB3Ticker(ticker)) {
-                    candidates.put(asset.getId(), asset);
-                }
-            }
+                return found;
+            });
             String assetStatus = candidates.isEmpty() ? "NOT_FOUND" :
                     candidates.size() == 1 ? "MATCHED" : "AMBIGUOUS";
             Long assetId = candidates.size() == 1 ? candidates.keySet().iterator().next() : null;
@@ -82,7 +86,7 @@ public class B3MatchingService {
             // Apenas associacoes ja confirmadas podem resolver um apelido automaticamente.
             // Se houver nome exato ambiguo, nunca consultar ou sobrescrever por apelido.
             if (exact.isEmpty() && !institution.isEmpty()) {
-                var confirmed = aliases.lookup(institution);
+                var confirmed = confirmedAliases.computeIfAbsent(institution, aliases::lookup);
                 if (confirmed.isPresent()) {
                     Long id = confirmed.get();
                     if (brokers.stream().anyMatch(b -> id.equals(b.getId()))) {

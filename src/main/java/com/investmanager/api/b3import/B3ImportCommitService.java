@@ -34,8 +34,7 @@ import java.util.stream.Collectors;
 
 /**
  * IM-042: importação integral, idempotente por conteúdo e carteira.
- * TODO: negociação B3 não tem ID de execução no Excel; nunca deduzimos duplicidade individual.
- * Operações marcadas REVIEW não podem ser importadas neste primeiro fluxo.
+ * Operações em revisão e coincidências ambíguas não são importadas.
  */
 @Service
 public class B3ImportCommitService {
@@ -50,16 +49,18 @@ public class B3ImportCommitService {
     private final EntityManager entityManager;
     private final JdbcTemplate jdbc;
     private final B3ImportRejectionAuditService rejectionAudit;
+    private final B3PendingService pending;
 
     public B3ImportCommitService(B3SpreadsheetPreviewService previews, B3MatchingService matching,
                                  B3ReconciliationService reconciliation, PortfolioRepository portfolios,
                                  AssetRepository assets, PortfolioAssetLockManager locks, TransactionCreationExecutor executor,
                                  TransactionService transactions, EntityManager entityManager, JdbcTemplate jdbc,
-                                 B3ImportRejectionAuditService rejectionAudit) {
+                                 B3ImportRejectionAuditService rejectionAudit, B3PendingService pending) {
         this.previews = previews; this.matching = matching; this.reconciliation = reconciliation;
         this.portfolios = portfolios; this.assets = assets; this.locks = locks; this.executor = executor;
         this.transactions = transactions; this.entityManager = entityManager; this.jdbc = jdbc;
         this.rejectionAudit = rejectionAudit;
+        this.pending = pending;
     }
 
     /** Histórico de lotes importados, sempre limitado à carteira do usuário autenticado. */
@@ -125,16 +126,42 @@ public class B3ImportCommitService {
 
     private B3ImportCommitResponse commitAtomically(MultipartFile file, Long portfolioId, Long userId,
                                                     boolean partial) {
+        lockPortfolio(portfolioId, userId);
+        return persist(file, portfolioId, userId, partial, null);
+    }
+
+    public B3ImportCommitResponse recover(Long portfolioId, Long userId, long attemptId, B3PendingService.Selection selection) {
+        if (selection == null || !selection.confirmed() || selection.fingerprint() == null)
+            throw badRequest("Revise e confirme a prévia antes de reprocessar.");
+        return executor.execute(() -> {
+            lockPortfolio(portfolioId, userId);
+            var plan = pending.prepare(portfolioId, userId, attemptId, selection);
+            if (plan.source().totalRows() == 0 || !plan.review().blocked().isEmpty()
+                    || !plan.review().fingerprint().equals(selection.fingerprint()))
+                throw conflict("A prévia mudou. Atualize as pendências e confira novamente.");
+            var result = persist(null, portfolioId, userId, false, plan);
+            int resolved = pending.resolve(portfolioId, userId, attemptId, Set.copyOf(selection.lines()),
+                    "Reprocessamento confirmado após prévia da negociação B3.");
+            if (resolved != result.importedRows() || resolved != selection.lines().size())
+                throw conflict("Conciliação divergente. Nenhuma negociação foi gravada.");
+            return result;
+        });
+    }
+
+    private void lockPortfolio(Long portfolioId, Long userId) {
         // A linha da carteira serializa importações concorrentes na MESMA carteira.
         Portfolio portfolio = portfolios.findByIdAndUserId(portfolioId, userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Carteira não encontrada."));
         entityManager.lock(portfolio, LockModeType.PESSIMISTIC_WRITE);
+    }
 
-        B3PreviewResponse preview = previews.preview(file);
+    private B3ImportCommitResponse persist(MultipartFile file, Long portfolioId, Long userId, boolean partial,
+                                            B3PendingService.Plan plan) {
+        B3PreviewResponse preview = plan == null ? previews.preview(file) : plan.source();
         if (preview.totalRows() == 0 || (!partial && preview.invalidRows() > 0)
                 || preview.totalRows() > B3SpreadsheetPreviewService.MAX_ROWS)
             throw conflict("A planilha tem linhas inválidas ou está vazia.");
-        B3MatchResponse matches = matching.match(file);
+        B3MatchResponse matches = plan == null ? matching.match(file) : plan.matches();
         if (matches.totalRows() != preview.totalRows() || (!partial && matches.matchedRows() != preview.totalRows()))
             throw conflict("Todos os ativos e corretoras precisam estar identificados.");
         Map<Integer, B3MatchResponse.Row> matched = matches.rows().stream()
@@ -151,7 +178,7 @@ public class B3ImportCommitService {
             selected = eligibility.accepted();
             excluded = eligibility.excluded();
             if (selected.isEmpty()) {
-                if (!excluded.isEmpty()) rejectionAudit.recordPartial(file, portfolioId, userId, null, excluded);
+                if (!excluded.isEmpty()) rejectionAudit.recordPartial(file, portfolioId, userId, null, excluded, preview);
                 return new B3ImportCommitResponse(null, portfolioId, "NO_ELIGIBLE_ROWS", 0, List.of(), excluded.size());
             }
         }
@@ -270,7 +297,12 @@ public class B3ImportCommitService {
         }
 
         // Só após adquirir TODOS os locks fazemos a revalidação contra o histórico mais recente.
-        B3ReconciliationResponse validation = reconciliation.reconcile(file, portfolioId, userId);
+        B3ReconciliationResponse validation = plan == null ? reconciliation.reconcile(file, portfolioId, userId)
+                : reconciliation.reconcileRows(preview, matching.matchRows(preview), portfolioId, userId);
+        if (plan != null && validation.rows().stream().anyMatch(r ->
+                !Objects.equals(matched.get(r.excelRow()).assetId(), r.assetId()) ||
+                !Objects.equals(matched.get(r.excelRow()).brokerId(), r.brokerId())))
+            throw conflict("Cadastros alterados. Confira as linhas novamente.");
         if (validation.totalRows() != preview.totalRows() ||
                 (partial ? !B3PartialImportSelection.containsAllReady(validation, selected)
                     : validation.readyRows() != preview.totalRows() || validation.reviewRows() != 0 || validation.blockedRows() != 0))
@@ -309,10 +341,12 @@ public class B3ImportCommitService {
                     """, batchId, row.excelRow(), saved.id());
             rows.add(new B3ImportCommitResponse.ImportedRow(row.excelRow(), saved.id()));
         }
+        entityManager.flush();
         if (partial && !excluded.isEmpty()) {
             // Executado NA MESMA transação do lote: falha na auditoria também causa rollback financeiro.
-            rejectionAudit.recordPartial(file, portfolioId, userId, batchId, excluded);
+            rejectionAudit.recordPartial(file, portfolioId, userId, batchId, excluded, preview);
         }
+        if (plan == null) pending.synchronize(portfolioId, userId);
         rows.sort(Comparator.comparingInt(B3ImportCommitResponse.ImportedRow::excelRow));
         return new B3ImportCommitResponse(batchId, portfolioId,
                 partial && !excluded.isEmpty() ? "PARTIALLY_IMPORTED" : "IMPORTED",

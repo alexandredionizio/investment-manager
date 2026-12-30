@@ -34,7 +34,7 @@ class B3ImportRejectionAuditServiceTest {
                 .thenReturn(91L);
         audit.record(file, 6L, 7L, "Conciliação recusada");
         verify(jdbc).update(startsWith("INSERT INTO b3_import_rejected_rows"),
-                eq(91L), eq(4), eq("Quantidade inválida"));
+                eq(91L), eq(4), eq("Quantidade inválida"), eq("PETR4"), contains("Quantidade inválida"));
         verify(jdbc, never()).update(contains("transactions"), any(Object[].class));
     }
 
@@ -52,7 +52,7 @@ class B3ImportRejectionAuditServiceTest {
                 eq(Long.class), any(), any(), any(), any(), any())).thenReturn(93L);
         when(previews.preview(file)).thenThrow(new IllegalArgumentException("Prévia indisponível após rollback"));
         audit.record(file, 6L, 7L, reason);
-        verify(jdbc).update(startsWith("INSERT INTO b3_import_rejected_rows"), eq(93L), eq(7), eq(reason));
+        verify(jdbc).update(startsWith("INSERT INTO b3_import_rejected_rows"), eq(93L), eq(7), eq(reason), isNull(), isNull());
         verify(jdbc, never()).update(contains("transactions"), any(Object[].class));
     }
 
@@ -68,20 +68,23 @@ class B3ImportRejectionAuditServiceTest {
         when(jdbc.queryForObject(startsWith("INSERT INTO b3_import_rejected_attempts"),
                 eq(Long.class), eq(6L), eq(7L), eq("movimentos.xlsx"), anyString(),
                 contains("parcial"), eq(91L))).thenReturn(94L);
+        var trade = new B3PreviewRow(4, LocalDate.of(2026, 9, 1), "Compra", "Mercado à Vista", "", "XP",
+                "BARI11", BigDecimal.ONE, BigDecimal.TEN, BigDecimal.TEN, List.of(), List.of());
         audit.recordPartial(file, 6L, 7L, 91L, List.of(
-                new B3PartialImportSelection.Excluded(4, "BARI11", "Ativo sem identidade confirmada")));
+                new B3PartialImportSelection.Excluded(4, "BARI11", "Ativo sem identidade confirmada")),
+                new B3PreviewResponse("movimentos.xlsx", 1, 1, 0, List.of(trade)));
         verify(jdbc).update(startsWith("INSERT INTO b3_import_rejected_rows"),
-                eq(94L), eq(4), eq("Ativo sem identidade confirmada"), eq("BARI11"));
+                eq(94L), eq(4), eq("Ativo sem identidade confirmada"), eq("BARI11"), contains("BARI11"));
         verify(jdbc, never()).update(contains("transactions"), any(Object[].class));
     }
 
     @Test void lineResolutionRequiresExplanationAndOwnerScopedUpdate() {
-        assertThrows(IllegalArgumentException.class, () -> audit.resolveRow(12, 4, 6L, 7L, "ok"));
+        assertThrows(IllegalArgumentException.class, () -> audit.resolveRow(12, 4, 6L, 7L, "ok", 99L));
         verifyNoInteractions(jdbc);
         when(jdbc.update(startsWith("UPDATE b3_import_rejected_rows"),
-                eq("Linha corrigida e reimportada"), eq(12L), eq(4), eq(6L), eq(7L))).thenReturn(1);
-        audit.resolveRow(12, 4, 6L, 7L, "Linha corrigida e reimportada");
+                eq("Linha corrigida e reimportada"), eq(99L), eq(12L), eq(4), eq(6L), eq(7L), eq(99L))).thenReturn(1);
+        audit.resolveRow(12, 4, 6L, 7L, "Linha corrigida e reimportada", 99L);
         verify(jdbc).update(startsWith("UPDATE b3_import_rejected_rows"),
-                eq("Linha corrigida e reimportada"), eq(12L), eq(4), eq(6L), eq(7L));
+                eq("Linha corrigida e reimportada"), eq(99L), eq(12L), eq(4), eq(6L), eq(7L), eq(99L));
     }
 }

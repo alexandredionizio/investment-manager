@@ -36,7 +36,10 @@ public class B3AutomaticRegistrationService {
     public Result prepare(MultipartFile file, Long portfolioId, Long userId, int offset) {
         if (portfolioId == null || userId == null || portfolios.findByIdAndUserId(portfolioId, userId).isEmpty())
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Carteira não encontrada.");
-        B3PreviewResponse preview = previews.preview(file);
+        return prepareRows(previews.preview(file), offset);
+    }
+
+    Result prepareRows(B3PreviewResponse preview, int offset) {
         if (preview.totalRows() == 0 || preview.invalidRows() != 0 ||
                 preview.totalRows() > B3SpreadsheetPreviewService.MAX_ROWS)
             throw new ResponseStatusException(HttpStatus.CONFLICT,

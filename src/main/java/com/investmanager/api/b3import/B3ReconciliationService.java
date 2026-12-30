@@ -44,7 +44,11 @@ public class B3ReconciliationService {
             throw new IllegalArgumentException("Carteira inexistente ou não pertence ao usuário autenticado.");
         }
         B3PreviewResponse preview = previews.preview(file);
-        B3MatchResponse matched = matching.match(file);
+        return reconcileRows(preview, matching.match(file), portfolioId, userId);
+    }
+
+    B3ReconciliationResponse reconcileRows(B3PreviewResponse preview, B3MatchResponse matched,
+                                            Long portfolioId, Long userId) {
         if (preview.totalRows() != matched.totalRows())
             throw new IllegalStateException("Prévia e correspondência divergentes. Reenvie a planilha.");
         Map<Integer, B3MatchResponse.Row> byLine = matched.rows().stream().collect(Collectors.toMap(

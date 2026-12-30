@@ -42,7 +42,7 @@ class B3ImportCommitServiceTest {
     private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
     private final B3ImportRejectionAuditService rejectionAudit = mock(B3ImportRejectionAuditService.class);
     private final B3ImportCommitService service = new B3ImportCommitService(
-            previews, matching, reconciliation, portfolios, assets, locks, executor, transactions, em, jdbc, rejectionAudit);
+            previews, matching, reconciliation, portfolios, assets, locks, executor, transactions, em, jdbc, rejectionAudit, mock(B3PendingService.class));
     private final MockMultipartFile file = new MockMultipartFile("file", "test.xlsx", "application/octet-stream", new byte[] {1});
 
     @BeforeEach void setup() {
@@ -324,7 +324,7 @@ class B3ImportCommitServiceTest {
         assertEquals(1, result.rejectedRows());
         verify(transactions, times(1)).createConfirmed(any(), eq(USER), eq("PETR4"));
         verify(rejectionAudit).recordPartial(eq(file),eq(PORTFOLIO),eq(USER),eq(91L),
-                argThat(rows -> rows.size()==1 && rows.getFirst().ticker().equals("BARI11")));
+                argThat(rows -> rows.size()==1 && rows.getFirst().ticker().equals("BARI11")), any(B3PreviewResponse.class));
     }
 
     @Test void partialCommitWithOnlyUnknownAssetsRecordsRejectionsAndNoFinancialBatch() {
@@ -342,6 +342,6 @@ class B3ImportCommitServiceTest {
         assertEquals(0,result.importedRows());
         assertEquals(1,result.rejectedRows());
         verifyNoInteractions(transactions, locks);
-        verify(rejectionAudit).recordPartial(eq(file),eq(PORTFOLIO),eq(USER),isNull(),anyList());
+        verify(rejectionAudit).recordPartial(eq(file),eq(PORTFOLIO),eq(USER),isNull(),anyList(),any(B3PreviewResponse.class));
     }
 }

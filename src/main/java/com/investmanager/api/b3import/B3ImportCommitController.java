@@ -10,12 +10,14 @@ import java.util.List;
 @RequestMapping("/api/imports/b3")
 public class B3ImportCommitController {
     private final B3ImportCommitService service;
+    private final B3PendingService pending;
     private final B3ImportRejectionAuditService rejectionAudit;
     private final com.investmanager.api.transaction.service.B3TransactionReversalService reversals;
 
     public B3ImportCommitController(B3ImportCommitService service,
              com.investmanager.api.transaction.service.B3TransactionReversalService reversals,
-             B3ImportRejectionAuditService rejectionAudit) {
+             B3ImportRejectionAuditService rejectionAudit, B3PendingService pending) {
+        this.pending = pending;
         this.service = service; this.reversals = reversals; this.rejectionAudit = rejectionAudit; }
 
     /** Consulta histórico restrito ao proprietário da carteira. */
@@ -44,6 +46,35 @@ public class B3ImportCommitController {
         return service.commitPartial(file, portfolioId, Long.valueOf(authentication.getName()), confirmed);
     }
 
+    @PostMapping("/rejected-attempts/reconcile")
+    public int reconcilePending(@RequestParam Long portfolioId, Authentication authentication) {
+        return pending.synchronize(portfolioId, Long.valueOf(authentication.getName()));
+    }
+
+    @PostMapping(value = "/rejected-attempts/{id}/source", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public int restore(@PathVariable long id, @RequestParam Long portfolioId,
+                       @RequestParam MultipartFile file, Authentication authentication) {
+        return pending.restore(portfolioId, Long.valueOf(authentication.getName()), id, file);
+    }
+
+    @PostMapping("/rejected-attempts/{id}/register")
+    public B3AutomaticRegistrationService.Result register(@PathVariable long id, @RequestParam Long portfolioId,
+            @RequestParam int offset, @RequestBody B3PendingService.Selection selection, Authentication authentication) {
+        return pending.register(portfolioId, Long.valueOf(authentication.getName()), id, selection, offset);
+    }
+
+    @PostMapping("/rejected-attempts/{id}/preview")
+    public B3PendingService.Review preview(@PathVariable long id, @RequestParam Long portfolioId,
+            @RequestBody B3PendingService.Selection selection, Authentication authentication) {
+        return pending.preview(portfolioId, Long.valueOf(authentication.getName()), id, selection);
+    }
+
+    @PostMapping("/rejected-attempts/{id}/commit")
+    public B3ImportCommitResponse recover(@PathVariable long id, @RequestParam Long portfolioId,
+            @RequestBody B3PendingService.Selection selection, Authentication authentication) {
+        return service.recover(portfolioId, Long.valueOf(authentication.getName()), id, selection);
+    }
+
     public record ResolveRequest(String note, boolean confirmed) {}
 
     @PostMapping("/rejected-attempts/{attemptId}/rows/{excelRow}/resolve")
@@ -55,7 +86,7 @@ public class B3ImportCommitController {
         if (request == null || !request.confirmed())
             throw new org.springframework.web.server.ResponseStatusException(
                 org.springframework.http.HttpStatus.BAD_REQUEST, "Confirme expressamente a resolução da linha.");
-        rejectionAudit.resolveRow(attemptId, excelRow, portfolioId, userId, request.note());
+        pending.resolveOne(portfolioId, userId, attemptId, excelRow, request.note());
     }
 
     @PostMapping("/rejected-attempts/{attemptId}/resolve")

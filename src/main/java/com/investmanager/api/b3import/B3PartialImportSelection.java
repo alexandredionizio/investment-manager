@@ -16,7 +16,11 @@ public final class B3PartialImportSelection {
         if (preview.totalRows() != reconciliation.totalRows() ||
                 preview.rows().size() != reconciliation.rows().size())
             throw new IllegalStateException("Prévia e conciliação divergem; nenhuma operação será gravada.");
-        Map<Integer, B3ReconciliationResponse.Row> byLine = reconciliation.rows().stream().collect(
+        return evaluateRows(preview, reconciliation.rows());
+    }
+
+    static Result evaluateRows(B3PreviewResponse preview, List<B3ReconciliationResponse.Row> rows) {
+        Map<Integer, B3ReconciliationResponse.Row> byLine = rows.stream().collect(
                 Collectors.toMap(B3ReconciliationResponse.Row::excelRow, Function.identity(), (a,b) -> {
                     throw new IllegalStateException("Linha duplicada na conciliação.");
                 }));
@@ -33,14 +37,7 @@ public final class B3PartialImportSelection {
         List<Excluded> excluded = new ArrayList<>();
         for (List<B3PreviewRow> group : byTicker.values()) {
             boolean allReady = group.stream().allMatch(row ->
-                    row.valid() && row.warnings().isEmpty() &&
-                    B3ImportCommitService.supportedMarket(row) &&
-                    B3ImportCommitService.supportedExpiry(row) &&
-                    row.tradeDate() != null && !row.tradeDate().isAfter(java.time.LocalDate.now()) &&
-                    row.quantity() != null && row.unitPrice() != null && row.totalValue() != null &&
-                    row.quantity().stripTrailingZeros().scale() <= 8 &&
-                    row.unitPrice().stripTrailingZeros().scale() <= 8 &&
-                    row.quantity().multiply(row.unitPrice()).compareTo(row.totalValue()) == 0 &&
+                    validTrade(row) &&
                     "READY".equals(byLine.get(row.excelRow()).status()) &&
                     byLine.get(row.excelRow()).assetId() != null &&
                     byLine.get(row.excelRow()).brokerId() != null);
@@ -63,6 +60,16 @@ public final class B3PartialImportSelection {
             }
         }
         return new Result(List.copyOf(accepted), List.copyOf(excluded));
+    }
+
+    static boolean validTrade(B3PreviewRow row) {
+        return row != null && row.valid() && row.warnings().isEmpty() &&
+                B3ImportCommitService.supportedMarket(row) && B3ImportCommitService.supportedExpiry(row) &&
+                row.tradeDate() != null && !row.tradeDate().isAfter(java.time.LocalDate.now()) &&
+                row.quantity() != null && row.unitPrice() != null && row.totalValue() != null &&
+                row.quantity().stripTrailingZeros().scale() <= 8 &&
+                row.unitPrice().stripTrailingZeros().scale() <= 8 &&
+                row.quantity().multiply(row.unitPrice()).compareTo(row.totalValue()) == 0;
     }
 
     public static boolean containsAllReady(B3ReconciliationResponse checked, List<B3PreviewRow> selected) {
