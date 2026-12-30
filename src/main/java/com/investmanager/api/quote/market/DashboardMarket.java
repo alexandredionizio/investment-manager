@@ -77,19 +77,22 @@ public class DashboardMarket {
                 Instant at = clock.instant();
                 boolean valid = page != null && (!page.prices().isEmpty() || !page.conflicts().isEmpty());
                 if (valid && page.expires().isAfter(at)) pages.put(feed, page);
-                next.put(feed, feed == Feed.HG ? at.plusSeconds(1800)
-                        : valid && page.expires().isAfter(at) ? page.expires() : at.plusSeconds(60));
+                Instant resume = feed == Feed.HG ? at.plusSeconds(1800)
+                        : valid && page.expires().isAfter(at) ? page.expires() : at.plusSeconds(60);
+                if (page != null && page.retryAt() != null && page.retryAt().isAfter(resume)) resume = page.retryAt();
+                next.put(feed, resume);
             }
         });
         return task;
     }
 
     private Map<String, Price> snapshot(boolean strip, boolean wait, Map<String, Price> undated) {
-        var tasks = Arrays.stream(Feed.values()).filter(f -> strip || f != Feed.HG)
-                .filter(sources::enabled).map(this::request).toList();
+        var tasks = new EnumMap<Feed, CompletableFuture<Page>>(Feed.class);
+        for (var feed : Feed.values())
+            if ((strip || feed != Feed.HG) && sources.enabled(feed)) tasks.put(feed, request(feed));
         if (wait) {
             try {
-                CompletableFuture.allOf(tasks.toArray(CompletableFuture[]::new)).get(
+                CompletableFuture.allOf(tasks.values().toArray(CompletableFuture[]::new)).get(
                         Math.max(1, IntegrationBudgetFilter.remainingNanos(TimeUnit.SECONDS.toNanos(3))),
                         TimeUnit.NANOSECONDS);
             } catch (InterruptedException cancelled) {
@@ -98,19 +101,25 @@ public class DashboardMarket {
         }
         Map<String, Price> prices = new HashMap<>();
         Set<String> conflicts = new HashSet<>();
-        for (var task : tasks) {
+        for (var entry : tasks.entrySet()) {
+            var task = entry.getValue();
             if (task.isCompletedExceptionally()) continue;
             Page page = task.getNow(null);
             if (page == null) continue;
+            // Conflicts in the anonymous list invalidate only its own undated prices.
+            if (entry.getKey() == Feed.PUBLIC_LIST) {
+                undated.putAll(page.prices());
+                continue;
+            }
             conflicts.addAll(page.conflicts());
             page.prices().forEach((symbol, item) -> {
-                if (item.session() == null) undated.putIfAbsent(symbol, item);
                 var existing = prices.putIfAbsent(symbol, item);
                 if (existing != null && existing.type() != item.type()) conflicts.add(symbol);
             });
         }
         conflicts.forEach(prices::remove);
         conflicts.forEach(undated::remove);
+        undated.forEach(prices::putIfAbsent);
         return prices;
     }
 

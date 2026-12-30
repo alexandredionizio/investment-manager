@@ -138,7 +138,10 @@ public class ExternalCalls {
 
     static long retryAfterMillis(Throwable failure, Instant now) {
         if (!(failure instanceof RestClientResponseException http) || http.getResponseHeaders() == null) return 0;
-        String value = http.getResponseHeaders().getFirst("Retry-After");
+        return parseRetryAfterMillis(http.getResponseHeaders().getFirst("Retry-After"), now);
+    }
+
+    public static long parseRetryAfterMillis(String value, Instant now) {
         if (value == null) return 0;
         try {
             // Saturate oversized values: never turn a long server delay into an immediate retry.

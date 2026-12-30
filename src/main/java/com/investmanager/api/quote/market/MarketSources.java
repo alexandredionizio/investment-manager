@@ -1,6 +1,7 @@
 package com.investmanager.api.quote.market;
 
 import com.investmanager.api.asset.AssetType;
+import com.investmanager.api.shared.integration.ExternalCalls;
 import com.investmanager.api.shared.integration.IntegrationProperties;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -52,7 +53,7 @@ public class MarketSources {
     }
     record Price(String ticker, AssetType type, BigDecimal price, BigDecimal change, LocalDate session,
                  Instant fetched, String source, BigDecimal sell) {}
-    record Page(Map<String, Price> prices, Set<String> conflicts, Instant expires) {}
+    record Page(Map<String, Price> prices, Set<String> conflicts, Instant expires, Instant retryAt) {}
     private record Capital(String pregao, Integer total, List<Closing> itens) {}
     private record Closing(String ticker, BigDecimal fechamento, BigDecimal variacao_dia) {}
     private record Listing(List<Stock> stocks) {}
@@ -130,6 +131,12 @@ public class MarketSources {
             var request = HttpRequest.newBuilder(URI.create(url)).timeout(Duration.ofSeconds(5)).GET().build();
             var response = http.send(request, HttpResponse.BodyHandlers.ofByteArray());
             stats.status = response.statusCode();
+            if (feed == Feed.PUBLIC_LIST && stats.status == 429) {
+                stats.failure = "rate_limit";
+                var now = clock.instant();
+                var delay = ExternalCalls.parseRetryAfterMillis(response.headers().firstValue("Retry-After").orElse(null), now);
+                return new Page(Map.of(), Set.of(), now, now.plusMillis(delay));
+            }
             if (stats.status != 200) return stats.failure("http_error");
             if (response.body().length > 4_000_000) return stats.failure("payload_limit");
             Instant fetched = clock.instant();
@@ -186,7 +193,7 @@ public class MarketSources {
             }
             long seconds = retention(response.headers(), feed == Feed.HG ? 1800 : ttl);
             stats.failure = prices.isEmpty() ? "no_valid_records" : "none";
-            return new Page(Map.copyOf(prices), Set.copyOf(conflicts), fetched.plusSeconds(seconds));
+            return new Page(Map.copyOf(prices), Set.copyOf(conflicts), fetched.plusSeconds(seconds), null);
         } catch (InterruptedException cancelled) {
             stats.failure = "interrupted";
             Thread.currentThread().interrupt();
