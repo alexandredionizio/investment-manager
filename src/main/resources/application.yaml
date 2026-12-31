@@ -1,4 +1,8 @@
 spring:
+  profiles:
+    default: dev
+    group:
+      production: prod
   mail:
     host: ${SMTP_HOST:}
     port: ${SMTP_PORT:587}
@@ -15,9 +19,9 @@ spring:
     name: investment-manager-api
 
   datasource:
-    url: ${DB_URL:jdbc:postgresql://localhost:5432/invest_manager}
-    username: ${DB_USERNAME:invest_manager}
-    password: ${DB_PASSWORD:invest_manager}
+    url: ${DB_URL:}
+    username: ${DB_USERNAME:}
+    password: ${DB_PASSWORD:}
 
   jpa:
     hibernate:
@@ -68,10 +72,10 @@ investment:
       max-backoff-ms: ${TRANSACTION_LOCK_MAX_BACKOFF_MS:500}
 
 brapi:
-  token: ${BRAPI_TOKEN}
+  token: ${BRAPI_TOKEN:}
 
 jwt:
-  secret: ${JWT_SECRET}
+  secret: ${JWT_SECRET:}
   expiration: ${JWT_EXPIRATION:3600000}
 
 server:

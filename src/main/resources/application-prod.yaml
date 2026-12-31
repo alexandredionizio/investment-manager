@@ -1,0 +1,30 @@
+spring:
+  flyway:
+    url: ${spring.datasource.url}
+    user: ${FLYWAY_USER:}
+    password: ${FLYWAY_PASSWORD:}
+    clean-disabled: true
+    validate-on-migrate: true
+  data:
+    redis:
+      host: ${REDIS_HOST:}
+      password: ${REDIS_PASSWORD:}
+  mail:
+    properties:
+      mail.smtp.ssl.checkserveridentity: true
+
+investment:
+  auth:
+    frontend-url: ${AUTH_FRONTEND_URL:}
+
+server:
+  servlet:
+    session:
+      cookie:
+        secure: ${AUTH_COOKIE_SECURE:true}
+
+springdoc:
+  api-docs:
+    enabled: false
+  swagger-ui:
+    enabled: false

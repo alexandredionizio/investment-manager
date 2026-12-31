@@ -1,0 +1,39 @@
+# Testcontainers supplies connection details. Without it, never fall back to the developer's database.
+spring:
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:1/isolated_test
+    username: test
+    password: test
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 1
+  mail:
+    host: 127.0.0.1
+    port: 1
+    username: ""
+    password: ""
+
+investment:
+  auth:
+    frontend-url: http://localhost:5173
+    google-enabled: false
+    mail-from: ""
+  market-data:
+    cotahist-directory: target/test-cotahist
+  market:
+    hg-url: ""
+    public-list-url: ""
+    capital-url: ""
+brapi:
+  token: synthetic-test-only
+  base-url: http://127.0.0.1:1
+bcb:
+  base-url: http://127.0.0.1:1
+coingecko:
+  base-url: http://127.0.0.1:1
+  api-key: ""
+treasury:
+  csv-url: http://127.0.0.1:1/treasury.csv
+jwt:
+  secret: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=

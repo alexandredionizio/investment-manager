@@ -5,9 +5,9 @@ services:
     container_name: invest-manager-postgres
 
     environment:
-      POSTGRES_DB: invest_manager
-      POSTGRES_USER: invest_manager
-      POSTGRES_PASSWORD: invest_manager
+      POSTGRES_DB: ${POSTGRES_DB:?Defina POSTGRES_DB no .env local}
+      POSTGRES_USER: ${POSTGRES_USER:?Defina POSTGRES_USER no .env local}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Defina POSTGRES_PASSWORD no .env local}
 
     ports:
       - "5432:5432"
