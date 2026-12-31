@@ -64,11 +64,17 @@ public class PositionValuationService {
     }
     private PositionValuationResponse evaluate(Long portfolioId,PositionResponse p,Asset asset,Map<String, Reference> references) {
         if (asset == null) throw new java.util.NoSuchElementException();
+        FixedIncomeInfo info = null;
+        PositionValuationResponse result;
         try {
-            return switch(asset.getType()) {
+            result = switch(asset.getType()) {
                 case CRYPTO -> market(p,asset.getType(),crypto.quote(asset.getTicker()));
                 case TREASURE -> treasury(portfolioId,p);
-                case FIXED_INCOME -> fixed(portfolioId,p);
+                case FIXED_INCOME -> {
+                    var contract = terms(portfolioId,p.assetId());
+                    info = FixedIncomeInfo.from(contract);
+                    yield fixed(portfolioId,p,contract);
+                }
                 default -> {
                     var ref = references.get(asset.getTicker().strip().toUpperCase(java.util.Locale.ROOT));
                     if (market != null && market.pricesEnabled()) {
@@ -107,12 +113,13 @@ public class PositionValuationService {
                 }
             };
         } catch(ValuationUnavailableException | UnsupportedAssetQuoteException | QuoteNotFoundException e) {
-            return PositionValuationResponse.unavailable(p,asset.getType(),e.getMessage());
+            result = PositionValuationResponse.unavailable(p,asset.getType(),e.getMessage());
         } catch(ExternalIntegrationException | RestClientException e) {
-            return PositionValuationResponse.unavailable(p,asset.getType(),"Fonte de dados temporariamente indisponível");
+            result = PositionValuationResponse.unavailable(p,asset.getType(),"Fonte de dados temporariamente indisponível");
         } catch(IllegalStateException | IllegalArgumentException e) {
-            return PositionValuationResponse.unavailable(p,asset.getType(),"Dados de avaliação inválidos ou insuficientes");
+            result = PositionValuationResponse.unavailable(p,asset.getType(),"Dados de avaliação inválidos ou insuficientes");
         }
+        return result.withFixedIncome(info);
     }
     private LocalDate lastDue() {
         return market != null ? market.lastDue() : new B3TradingCalendar(clock, "").lastDue(LocalDate.now(clock));
@@ -159,8 +166,8 @@ public class PositionValuationService {
             throw new ValuationUnavailableException("RendA+ em fase de pagamentos: amortizações exigem conciliação antes da avaliação");
         return market(p,AssetType.TREASURE,treasury.quote(terms.instrument(),terms.maturityDate(),today));
     }
-    private PositionValuationResponse fixed(Long portfolioId,PositionResponse p) {
-        var terms=terms(portfolioId,p.assetId());LocalDate today=LocalDate.now(clock);
+    private PositionValuationResponse fixed(Long portfolioId,PositionResponse p,ValuationTerms terms) {
+        LocalDate today=LocalDate.now(clock);
         if(terms.treasury())throw new ValuationUnavailableException("Contrato incompatível");
         var history=transactions.findByPortfolioIdAndAssetIdOrderByTransactionDateAscIdAsc(portfolioId,p.assetId());
         var buys=history.stream().filter(t->t.getType()==TransactionType.BUY).toList();

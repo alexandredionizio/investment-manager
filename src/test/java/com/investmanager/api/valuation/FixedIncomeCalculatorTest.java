@@ -66,6 +66,17 @@ class FixedIncomeCalculatorTest {
         var t=new ValuationTerms(Instrument.CDB,RateType.PRE_FIXED,BigDecimal.TEN,null,DayCount.ACT_365,start,start.plusYears(1),null,null,null,true);
         assertThat(calculator.netValue(t,new BigDecimal("1100"),new BigDecimal("1000"),start.plusDays(30))).isNull();
     }
+    @Test void redemptionBreakdownAppliesIofBeforeIncomeTaxOnlyOnPositiveEarnings() {
+        var t=terms(Instrument.CDB,RateType.PRE_FIXED,DayCount.ACT_365,start.plusYears(1));
+        var taxes=calculator.residentTaxes(t,new BigDecimal("1010"),new BigDecimal("1000"),start.plusDays(15));
+        assertThat(taxes.iof()).isEqualByComparingTo("5.00");
+        assertThat(taxes.ir()).isEqualByComparingTo("1.13");
+        assertThat(taxes.net()).isEqualByComparingTo("1003.87");
+        var loss=calculator.residentTaxes(t,new BigDecimal("99"),new BigDecimal("100"),start.plusDays(10));
+        assertThat(loss.iof()).isZero();
+        assertThat(loss.ir()).isZero();
+        assertThat(loss.net()).isEqualByComparingTo("99");
+    }
     @ParameterizedTest @ValueSource(strings={"2026-02-16","2026-02-17","2026-04-03","2026-06-04","2026-11-20","2026-11-08"})
     void nationalHolidaysAndWeekendAreExcluded(String date) {assertThat(calendar.businessDay(LocalDate.parse(date))).isFalse();}
     @Test void blackAwarenessHolidayAppliesOnlyFrom2024() {

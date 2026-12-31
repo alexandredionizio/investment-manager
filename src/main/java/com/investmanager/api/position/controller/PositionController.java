@@ -25,9 +25,11 @@ import java.util.List;
 public class PositionController {
 
     private final PositionService positionService;
+    private final com.investmanager.api.valuation.ValuationContractService contracts;
 
-    public PositionController(PositionService positionService) {
+    public PositionController(PositionService positionService, com.investmanager.api.valuation.ValuationContractService contracts) {
         this.positionService = positionService;
+        this.contracts = contracts;
     }
 
     @Operation(
@@ -51,17 +53,17 @@ public class PositionController {
     @GetMapping
     public ResponseEntity<List<PositionResponse>> findPositions(
             @PathVariable Long portfolioId,
+            @org.springframework.web.bind.annotation.RequestParam(defaultValue = "false") boolean includeFixedIncome,
             Authentication authentication) {
 
         Long userId =
                 Long.valueOf(authentication.getName());
 
-        return ResponseEntity.ok(
-                positionService.calculatePositions(
-                        portfolioId,
-                        userId
-                )
-        );
+        var rows = positionService.calculatePositions(portfolioId, userId);
+        if (!includeFixedIncome) return ResponseEntity.ok(rows);
+        var info = contracts.fixedIncomeInfo(portfolioId, rows.stream().map(PositionResponse::assetId).toList());
+        return ResponseEntity.ok(rows.stream().map(row -> new PositionResponse(row.assetId(), row.assetTicker(),
+                row.quantity(), row.averagePrice(), row.totalCost(), row.lastAdjustment(), info.get(row.assetId()))).toList());
     }
 
     @Operation(

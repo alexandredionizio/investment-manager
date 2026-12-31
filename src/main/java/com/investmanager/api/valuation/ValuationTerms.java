@@ -15,7 +15,17 @@ public record ValuationTerms(
         @Min(1) @Max(2) Integer ipcaLagMonths,
         LocalDate conversionDate,
         Boolean brazilResidentIndividual,
-        Boolean bulletPaymentConfirmed) {
+        Boolean bulletPaymentConfirmed,
+        @Size(max=120) String issuer,
+        @Size(max=100) String liquidity,
+        @Size(max=80) String identifier,
+        java.util.UUID applicationId) {
+    public ValuationTerms(Instrument instrument, RateType rateType, BigDecimal annualRate, BigDecimal cdiPercent,
+                          DayCount dayCount, LocalDate applicationDate, LocalDate maturityDate, Integer ipcaLagMonths,
+                          LocalDate conversionDate, Boolean brazilResidentIndividual, Boolean bulletPaymentConfirmed) {
+        this(instrument, rateType, annualRate, cdiPercent, dayCount, applicationDate, maturityDate, ipcaLagMonths,
+                conversionDate, brazilResidentIndividual, bulletPaymentConfirmed, null, null, null, null);
+    }
     public enum Instrument { CDB, LCI, LCA, TESOURO_SELIC, TESOURO_PREFIXADO, TESOURO_PREFIXADO_JUROS,
         TESOURO_IPCA, TESOURO_IPCA_JUROS, TESOURO_RENDA }
     public enum RateType { PRE_FIXED, CDI_PERCENT, IPCA_PLUS }

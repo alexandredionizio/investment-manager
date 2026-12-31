@@ -20,7 +20,8 @@ import static org.mockito.Mockito.*;
 class SaleOptionsServiceTest {
     private final PortfolioRepository portfolios = mock(PortfolioRepository.class);
     private final TransactionRepository transactions = mock(TransactionRepository.class);
-    private final SaleOptionsService service = new SaleOptionsService(portfolios, transactions);
+    private final SaleOptionsService service = new SaleOptionsService(portfolios, transactions,
+            mock(com.investmanager.api.valuation.ValuationContractService.class));
     private final LocalDate date = LocalDate.of(2026, 9, 10);
 
     private Transaction transaction(Asset asset, TransactionType type, String amount, LocalDate day) {

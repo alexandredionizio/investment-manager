@@ -21,21 +21,49 @@ public class TransactionOperationsService {
     private final PortfolioRepository portfolios;
     private final TransactionCreationExecutor executor;
     private final TransactionService transactions;
+    private final InvestmentRegistrationService registration;
     public TransactionOperationsService(BrapiCatalogClient catalog, InstrumentIdentityService identities, AssetRepository assets,
-            PortfolioRepository portfolios, TransactionCreationExecutor executor, TransactionService transactions) {
+            PortfolioRepository portfolios, TransactionCreationExecutor executor, TransactionService transactions,
+            InvestmentRegistrationService registration) {
+        this.registration = registration;
         this.catalog = catalog; this.identities = identities; this.assets = assets;
         this.portfolios = portfolios; this.executor = executor; this.transactions = transactions;
     }
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public TransactionResponse purchase(PurchaseRequest request, Long userId) {
         authorize(request.portfolioId(), userId);
-        InstrumentEvidence evidence = catalog.confirm(request.ticker());
+        if (request.document() != null)
+            return executor.execute(() -> recordPurchase(request, userId, registration.document(request),
+                    InstrumentEvidence.normalize(request.ticker())));
+        if (request.assetType() == AssetType.CRYPTO)
+            return executor.execute(() -> recordPurchase(request, userId, registration.crypto(request.ticker()), null));
+        if (request.terms() != null)
+            return executor.execute(() -> recordPurchase(request, userId, registration.contract(request, userId), null));
+
+        return catalogPurchase(request, userId);
+    }
+
+    private TransactionResponse catalogPurchase(PurchaseRequest request, Long userId) {
+        InstrumentEvidence evidence;
+        try {
+            evidence = catalog.confirm(request.ticker());
+        } catch (InstrumentException failure) {
+            if (!"INSTRUMENT_CATALOG_UNAVAILABLE".equals(failure.code())) throw failure;
+            return executor.execute(() -> recordPurchase(request, userId,
+                    identities.requireLocal(request.ticker(), request.transactionDate(), failure),
+                    InstrumentEvidence.normalize(request.ticker())));
+        }
         if (!evidence.active()) throw InstrumentException.ineligible();
-        return executor.execute(() -> {
-            Asset asset = identities.registerConfirmed(evidence);
-            return transactions.createConfirmed(new TransactionRequest(request.portfolioId(), asset.getId(), request.brokerId(),
-                    TransactionType.BUY, request.quantity(), request.unitPrice(), request.transactionDate()), userId, evidence.ticker());
-        });
+        return executor.execute(() -> recordPurchase(request, userId, identities.registerConfirmed(evidence), evidence.ticker()));
+    }
+
+    private TransactionResponse recordPurchase(PurchaseRequest request, Long userId, Asset asset, String ticker) {
+        if (request.assetType() != null && request.assetType() != asset.getType()
+                || request.expectedAssetId() != null && !request.expectedAssetId().equals(asset.getId()))
+            throw InstrumentException.ambiguous();
+        return transactions.createConfirmed(new TransactionRequest(request.portfolioId(), asset.getId(), request.brokerId(),
+                TransactionType.BUY, request.quantity(), request.unitPrice(), request.transactionDate()), userId,
+                ticker == null ? asset.getTicker() : ticker);
     }
     @Transactional(propagation = Propagation.NOT_SUPPORTED)
     public TransactionResponse create(TransactionRequest request, Long userId) {
@@ -45,6 +73,9 @@ public class TransactionOperationsService {
             authorize(request.portfolioId(), userId);
             Asset saleAsset = assets.findById(request.assetId())
                     .orElseThrow(() -> new AssetNotFoundException(request.assetId()));
+            if (saleAsset.getType() == AssetType.FIXED_INCOME)
+                throw new org.springframework.web.server.ResponseStatusException(
+                        org.springframework.http.HttpStatus.BAD_REQUEST, "Use o resgate em reais para renda fixa.");
             if (saleAsset.getType() == null ||
                     (saleAsset.getType() == AssetType.CRYPTO &&
                             SupportedCryptocurrency.identify(saleAsset.getTicker()).isEmpty()))
@@ -56,14 +87,12 @@ public class TransactionOperationsService {
         if (asset.getType() == AssetType.STOCK || asset.getType() == AssetType.FII || asset.getType() == AssetType.ETF) {
             String exchange = InstrumentEvidence.normalize(asset.getExchange());
             if (exchange != null && !exchange.isBlank() && !exchange.equals("B3")) throw InstrumentException.ineligible();
-            InstrumentEvidence evidence = catalog.confirm(asset.getTicker());
-            if (!evidence.active()) throw InstrumentException.ineligible();
-            if (asset.getType() != evidence.type()) throw InstrumentException.ambiguous();
-            return executor.execute(() -> {
-                if (!identities.registerConfirmed(evidence).getId().equals(asset.getId())) throw InstrumentException.ambiguous();
-                return transactions.createConfirmed(request, userId, evidence.ticker());
-            });
+            return catalogPurchase(new PurchaseRequest(request.portfolioId(), asset.getTicker(), request.brokerId(),
+                    request.quantity(), request.unitPrice(), request.transactionDate(), asset.getType(),
+                    asset.getId(), null, null), userId);
         }
+        if (asset.getType() == AssetType.FIXED_INCOME && "APLICACAO".equals(asset.getExchange()))
+            throw InstrumentException.ineligible();
         // Existing non-B3 contracts retain their own identity/accounting flows; no ticker heuristics.
         if (asset.getType() == null || (asset.getType() == AssetType.CRYPTO && SupportedCryptocurrency.identify(asset.getTicker()).isEmpty()))
             throw InstrumentException.ineligible();

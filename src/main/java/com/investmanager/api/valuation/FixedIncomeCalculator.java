@@ -131,13 +131,25 @@ public Map<LocalDate, BigDecimal> factorSeries(ValuationTerms terms, List<LocalD
 
     public BigDecimal netValue(ValuationTerms terms, BigDecimal gross, BigDecimal principal, LocalDate date) {
         if(!Boolean.TRUE.equals(terms.brazilResidentIndividual()))return null;
-        if(terms.instrument()==Instrument.LCI||terms.instrument()==Instrument.LCA)return money(gross);
+        return residentTaxes(terms, gross, principal, date).net();
+    }
+
+    public record Taxes(BigDecimal iof, BigDecimal ir, BigDecimal net) {}
+
+    /** Brazilian resident individual. IOF is deducted before IR (IN RFB 1585, art. 46). */
+    public Taxes residentTaxes(ValuationTerms terms, BigDecimal gross, BigDecimal principal, LocalDate date) {
+        if(terms.instrument()==Instrument.LCI||terms.instrument()==Instrument.LCA)
+            return new Taxes(money(BigDecimal.ZERO), money(BigDecimal.ZERO), money(gross));
         long days=ChronoUnit.DAYS.between(terms.applicationDate(),date.isAfter(terms.maturityDate())?terms.maturityDate():date);
         BigDecimal gain=gross.subtract(principal).max(BigDecimal.ZERO);
         int[] iof={100,96,93,90,86,83,80,76,73,70,66,63,60,56,53,50,46,43,40,36,33,30,26,23,20,16,13,10,6,3};
         BigDecimal iofTax=days<30?gain.multiply(BigDecimal.valueOf(iof[(int)Math.max(0,days)]).movePointLeft(2),MC):BigDecimal.ZERO;
         BigDecimal rate=new BigDecimal(days<=180?"0.225":days<=360?"0.20":days<=720?"0.175":"0.15");
-        return money(gross.subtract(iofTax).subtract(gain.subtract(iofTax).multiply(rate,MC)));
+        if (days > 0 && days < 30)
+            iofTax = iofTax.min(gross.multiply(BigDecimal.valueOf(days, 2)));
+        BigDecimal iofDue = money(iofTax);
+        BigDecimal irDue = money(gain.subtract(iofDue).max(BigDecimal.ZERO).multiply(rate,MC));
+        return new Taxes(iofDue, irDue, money(gross).subtract(iofDue).subtract(irDue));
     }
     public static BigDecimal money(BigDecimal value) { return value.setScale(2,RoundingMode.HALF_UP); }
 }
